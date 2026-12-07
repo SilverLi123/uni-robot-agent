@@ -1,4 +1,4 @@
-"""Bind X-Trainer 14-DOF Pi0.5 predictions to CoordinatedDeviceStep commands."""
+"""Bind X-Trainer 14-DOF Pi0.5 predictions to CoordinatedDeviceStep or EpisodeInfo JointCommand."""
 from __future__ import annotations
 
 import math
@@ -10,16 +10,19 @@ from PIL import Image
 from uni_robot_agent.services.actor.backends.xtrainer.config import CAMERAS, default_xtrainer_profile
 from uni_robot_agent.services.actor.contracts import ActorObservation, NumericChunk, validate_vector
 from uni_robot_agent.services.actor.images import encode_image
+from uni_robot_agent.services.environment.contracts import EpisodeInfo
 from uni_robot_agent.services.environment.device_contracts import (
     CoordinatedDeviceStep,
     DeviceEpisodeInfo,
     DeviceRequest,
 )
+from uni_robot_agent.tools.hybrid.adapters.arm_gripper import ArmActionLayout, ArmGripperBinding
 from uni_robot_agent.tools.hybrid.contracts import HybridCapabilities, Proposal, StepOutcome
 from uni_robot_agent.tools.hybrid.decisions import validate_decision
 
 COMPONENTS = ("left_arm", "left_gripper", "right_arm", "right_gripper")
 GROUPS = ("dual_arm", "left", "right")
+ARM_JOINTS = tuple(f"j{i}" for i in range(1, 7))
 
 
 class DobotXTrainerBinding:
@@ -222,8 +225,61 @@ class DobotXTrainerBinding:
         )
 
 
-def create_binding(name: str | None, args, description: DeviceEpisodeInfo, actor_info) -> DobotXTrainerBinding:
+class DobotXTrainerSimBinding(ArmGripperBinding):
+    """Semantic binding for MuJoCo dual-arm Dobot X-Trainer episodes using standard EpisodeInfo."""
+
+    def __init__(self, description: EpisodeInfo, actor_info) -> None:
+        if not isinstance(description, EpisodeInfo) or description.integration != "dobot_xtrainer":
+            raise ValueError("DobotXTrainerSimBinding requires a dobot_xtrainer EpisodeInfo environment")
+        environment = description.environment
+        if tuple(arm.name for arm in environment.arms) != ("left", "right"):
+            raise ValueError("Dobot X-Trainer simulation requires ('left', 'right') arms")
+        for arm in environment.arms:
+            if tuple(arm.joint_names) != ARM_JOINTS or arm.control is None or set(arm.control.commands) != {"joints", "pose"}:
+                raise ValueError("Dobot X-Trainer simulation must publish 6 Nova 2 joints and pose+joints control")
+
+        expected_profile = default_xtrainer_profile(
+            action_horizon=actor_info.profile.action_horizon,
+            control_frequency_hz=actor_info.profile.control_frequency_hz,
+        )
+        if (
+            actor_info.profile.cameras != expected_profile.cameras
+            or actor_info.profile.observation_fields != expected_profile.observation_fields
+            or actor_info.profile.action_fields != expected_profile.action_fields
+        ):
+            raise ValueError("Actor profile does not match the 14-DOF Dobot X-Trainer joint+gripper layout")
+
+        layout = {
+            arm: ArmActionLayout(
+                joints=tuple(f"{arm}_joint_{i}" for i in range(1, 7)),
+                gripper=f"{arm}_gripper",
+            )
+            for arm in ("left", "right")
+        }
+        super().__init__(
+            name="dobot_xtrainer_joint",
+            description=description,
+            actor_info=actor_info,
+            action_layout=layout,
+            observation_encoder=lambda state: [
+                number
+                for arm in ("left", "right")
+                for number in (*state["arms"][arm]["joints"], state["arms"][arm]["gripper"])
+            ],
+            camera_map={cam: cam for cam in CAMERAS},
+            clip_grippers=True,
+            default_actions=min(25, actor_info.profile.action_horizon),
+            max_actions=min(40, actor_info.profile.action_horizon),
+            default_max_chunks=4,
+        )
+
+
+def create_binding(name: str | None, args, description: DeviceEpisodeInfo | EpisodeInfo, actor_info):
     del args
     if name not in (None, DobotXTrainerBinding.name):
         raise ValueError("Select dobot_xtrainer_joint for this actor")
-    return DobotXTrainerBinding(description, actor_info)
+    if isinstance(description, DeviceEpisodeInfo):
+        return DobotXTrainerBinding(description, actor_info)
+    if isinstance(description, EpisodeInfo):
+        return DobotXTrainerSimBinding(description, actor_info)
+    raise ValueError(f"Unsupported episode description type: {type(description).__name__}")

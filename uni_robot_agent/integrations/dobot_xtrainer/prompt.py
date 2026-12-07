@@ -1,9 +1,10 @@
-"""Prompt builder for the Dobot X-Trainer dual-arm integration."""
+"""Prompt builder for the Dobot X-Trainer dual-arm integration (hardware and MuJoCo sim)."""
 from __future__ import annotations
 
 from uni_robot_agent.context.prompt import Prompt, PromptContext, register_prompt_builder
+from uni_robot_agent.services.environment.contracts import EpisodeInfo
 
-SYSTEM_RULES = """Hardware and observation layout:
+DEVICE_SYSTEM_RULES = """Hardware and observation layout:
 - You are connected to a 14-DOF dual-arm Dobot X-Trainer setup: left_arm (6 rad joints), left_gripper (normalized [0, 1]), right_arm (6 rad joints), right_gripper (normalized [0, 1]), and three RGB cameras (top, left_wrist, right_wrist).
 - Camera views provide RGB observations without depth or metric localization.
 
@@ -16,16 +17,34 @@ Tool usage:
 Completion:
 - Verify the workspace from current RGB observations, then call finish with status="success", "failure", or "give_up" and concise evidence."""
 
+SIM_SYSTEM_RULES = """Simulated Dobot X-Trainer MuJoCo environment layout:
+- Dual Dobot Nova 2 arms ('left' mounted at y>0, 'right' mounted at y<0) over a flat tabletop work surface at z = 0.0 m.
+- Each arm's control_pose is the registered center between inner parallel-jaw finger pads (<arm>_grasp_site, 0.197 m from Link6 flange).
+- Local +Z points toward the fingertips (world pose orientation [roll=3.1416, pitch=0, yaw=0] / quat_wxyz=[0, 1, 0, 0] points straight down), and jaws close along +/-X; calibrated pad opening spans [0.0, 0.095] m (normalized [0, 1]).
+- Three calibrated RGB-D cameras ('top', 'left_wrist', 'right_wrist') provide aligned RGB, metric depth, intrinsic_K, and T_world_from_optical.
+
+Localization & Manipulation Workflow:
+1. Call capture_scene first to obtain fresh snapshot_id and camera images.
+2. Call locate (method='segment' when SAM3 is available, method='pixels' on calibrated RGB-D views, or method='triangulate' across two calibrated views) to measure 3D world [x, y, z] coordinates of the target object and placement zone instead of guessing from 2D pixels alone.
+3. Choose the nearer arm (y > 0 -> left; y < 0 -> right). Move first to a safe pre-grasp height (~z = 0.12 m above the cube center) with gripper open (0.095 m or 1.0), then descend linearly to grasp height (~z = 0.028..0.034 m for a 5 cm tabletop cube resting on z = 0.0), call grasp (which closes the jaws onto the cube), verify grasp in observations, lift cleanly (~z = 0.14 m), transport over the target zone center, lower carefully (~z = 0.032..0.036 m), call release, and withdraw upward.
+4. For hybrid_direct, actor_act dispatches 14-DOF joint+gripper chunks on active_groups from ["left", "right"].
+5. If an action reports a replan requirement (reason='replan_required' or execution stopped), call capture_scene to re-observe the current state before planning the next move.
+6. Verify object placement visually before calling finish with status='success'."""
+
 
 @register_prompt_builder("dobot_xtrainer")
 def build(context: PromptContext) -> Prompt:
     episode = context.episode
     instruction = context.task or (episode.instruction if episode else "")
     robot_id = episode.description.environment.metadata.get("robot_id", "dobot-xtrainer") if episode else "dobot-xtrainer"
-    mode = "hybrid Pi0.5 control" if context.tool_profile == "hybrid" else "observation-only (readonly)"
+
+    is_sim = episode is not None and isinstance(episode.description, EpisodeInfo)
+    rules = SIM_SYSTEM_RULES if is_sim else DEVICE_SYSTEM_RULES
+    profile_label = context.tool_profile
+
     prompt = Prompt(
         user=instruction,
-        system=f"You observe/control Dobot X-Trainer ({robot_id}) in {mode} mode.\n\n{SYSTEM_RULES}",
+        system=f"You are controlling/observing Dobot X-Trainer ({robot_id}) in {profile_label!r} profile.\n\n{rules}",
         sources=("integrations/dobot_xtrainer/prompt.py",),
     )
     if episode is not None:
