@@ -156,6 +156,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=18760)
     parser.add_argument("--execute", action="store_true", help="Explicitly allow enabling motors")
     parser.add_argument("--fake-hardware", action="store_true", help="Use in-memory fake arms/grippers and synthetic cameras")
+    parser.add_argument("--mujoco", action="store_true", help="Back the DeviceEpisodeInfo service with MuJoCo X-Trainer devices")
+    parser.add_argument("--task-preset", default="pick_place_red_cube", help="MuJoCo task preset when --mujoco is set")
     parser.add_argument("--left-robot-ip", default="192.168.5.1")
     parser.add_argument("--right-robot-ip", default="192.168.5.2")
     parser.add_argument("--left-gripper-port", default="/dev/ttyUSB1")
@@ -171,8 +173,20 @@ def main() -> None:
     parser.add_argument("--max-episode-steps", type=int, default=1000)
     args = parser.parse_args()
 
+    if args.fake_hardware and args.mujoco:
+        parser.error("Choose at most one of --fake-hardware and --mujoco")
+
     if args.fake_hardware:
         devices = build_fake_devices()
+        physical = False
+        pace = False
+    elif args.mujoco:
+        from ..sim.devices import build_mujoco_xtrainer_devices
+
+        devices = build_mujoco_xtrainer_devices(
+            task_preset=args.task_preset,
+            control_frequency_hz=min(float(args.control_hz), 25.0),
+        )
         physical = False
         pace = False
     else:

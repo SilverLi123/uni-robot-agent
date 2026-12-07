@@ -23,6 +23,25 @@ TOP_CAMERA_SERIAL = "409122273405"
 LEFT_WRIST_CAMERA_SERIAL = "412622272997"
 RIGHT_WRIST_CAMERA_SERIAL = "412622271417"
 
+# [left arm 6 joints, left gripper, right arm 6 joints, right gripper]; matches
+# X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/constants.py.
+XTRAINER_RESET_POSE: tuple[float, ...] = (
+    -1.57,
+    0.0,
+    -1.57,
+    0.0,
+    1.57,
+    1.57,
+    1.0,
+    1.57,
+    0.0,
+    1.57,
+    0.0,
+    -1.57,
+    -1.57,
+    1.0,
+)
+
 _SMS_HEADER = b"\xff\xff"
 _SMS_PING = 1
 _SMS_READ = 2

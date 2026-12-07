@@ -73,24 +73,39 @@ TOOL_PROFILE=direct \
   --agent claude_code --model "$UNI_ROBOT_AGENT_MODEL"
 ```
 
-### 3. Windows WSL2 / Linux Server Sim + Mac Remote Agent & Dashboard
+### 3. Windows WSL2 / Docker Server via SSH + Mac Remote Agent & Dashboard
 
-On the **Linux / Windows WSL2 server** (bind `0.0.0.0` and set `MUJOCO_GL`):
+The local Git history keeps the Hybrid baseline cleanly separable from Direct/MuJoCo development:
+- **Hybrid rollback checkpoint**: branch `feature/dobot-xtrainer` and tag `dobot-xtrainer-hybrid-v1`
+- **Direct + MuJoCo development branch**: `feature/dobot-xtrainer-direct`
 
-```bash
-# Linux NVIDIA GPU: MUJOCO_GL=egl
-# Headless CPU / WSL2 (with OSMesa installed): MUJOCO_GL=osmesa
-MUJOCO_GL=egl HOST=0.0.0.0 PORT=18761 \
-./scripts/dobot_xtrainer/start_mujoco_server.sh --robot-id xtrainer-mujoco-01
-```
-
-On Windows hosts running WSL2, either forward the port from Windows (`netsh interface portproxy add v4tov4 listenport=18761 listenaddress=0.0.0.0 connectport=18761 connectaddress=<WSL2_IP>`) or tunnel over SSH from macOS:
+To reuse an existing MuJoCo / Docker environment on a **Windows WSL2 / Linux server** from macOS over SSH:
 
 ```bash
-ssh -N -L 18761:127.0.0.1:18761 <user>@<linux-or-wsl2-host>
+# 1. Inspect remote OS, GPU/EGL/OSMesa, MuJoCo Python environments, and Docker containers
+REMOTE_HOST=<user>@<host> REMOTE_PORT=22 ./scripts/dobot_xtrainer/remote_wsl_deploy.sh probe
+
+# 2. Sync uni-robot-agent changes (excluding .git, .venv, tests, outputs)
+REMOTE_HOST=<user>@<host> REMOTE_PORT=22 ./scripts/dobot_xtrainer/remote_wsl_deploy.sh sync
+
+# 3. Verify remote MuJoCo + GL rendering
+REMOTE_HOST=<user>@<host> REMOTE_PORT=22 ./scripts/dobot_xtrainer/remote_wsl_deploy.sh test-remote
+
+# 4. Start the MuJoCo simulation server remotely (pass DOCKER_CONTAINER=<name> if using Docker)
+REMOTE_HOST=<user>@<host> REMOTE_PORT=22 ./scripts/dobot_xtrainer/remote_wsl_deploy.sh start-sim
+
+# 5. Forward port 18761 over SSH to macOS
+REMOTE_HOST=<user>@<host> REMOTE_PORT=22 ./scripts/dobot_xtrainer/remote_wsl_deploy.sh tunnel
 ```
 
-Then run the Agent + Dashboard on **macOS**:
+If using Docker instead of an existing WSL2 Python environment, build from `scripts/dobot_xtrainer/Dockerfile.mujoco`:
+
+```bash
+docker build -f scripts/dobot_xtrainer/Dockerfile.mujoco -t xtrainer-mujoco:latest .
+docker run -d --name xtrainer-sim -p 18761:18761 xtrainer-mujoco:latest
+```
+
+Then run Direct mode (no Pi0.5/VLA required) + Web Dashboard (`http://127.0.0.1:18770`) on **macOS**:
 
 ```bash
 ENV_URL=http://127.0.0.1:18761 \
@@ -102,19 +117,18 @@ TOOL_PROFILE=direct \
 
 Pass `SAM3_URL=http://<host>:<port>` if a SAM3 `PerceptionService` is running, or `ACTION_MODEL_URL=http://<host>:8601` + `TOOL_PROFILE=hybrid_direct` with `./scripts/dobot_xtrainer/start_xtrainer_actor.sh` for Hybrid Pi0.5 + Direct control.
 
-### 4. Hardware `readonly` / `hybrid` Mode (`DeviceEpisodeInfo`)
+### 4. Bottom-Layer Device Interface Parity (`X-Trainer-Pi05-Lerobot`) & Hardware `readonly`/`hybrid`
 
-Real hardware continues to default to `--tool-profile readonly` (`execute=False`, zero motor enable) and rejects `--tool-profile hybrid` unless the hardware server was started with explicit `--execute`:
+Both real hardware (`X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/`) and MuJoCo (`sim/devices.py` `build_mujoco_xtrainer_devices`) expose the identical bottom-layer `left_arm` / `right_arm` (`.enable()`, `.disable()`, `.read_joints()`, `.move_joints()`), `left_gripper` / `right_gripper` (`.read()`, `.write()`), `cameras` (`.read_rgb()`), and `XTRAINER_RESET_POSE` contract. You can test the `DeviceEpisodeInfo` server locally against MuJoCo with `--mujoco`:
 
 ```bash
-# Observation-only telemetry (safe default)
 .venv/bin/python -m uni_robot_agent.integrations.dobot_xtrainer.environment.server \
-  --robot-id xtrainer-01 \
-  --left-robot-ip 192.168.5.1 --right-robot-ip 192.168.5.2 \
-  --left-gripper-port /dev/ttyUSB1 --right-gripper-port /dev/ttyUSB0 \
-  --output-dir outputs/xtrainer_real_ro \
-  --instruction "Inspect Dobot X-Trainer telemetry." --port 18760
+  --mujoco --execute --robot-id xtrainer-01 \
+  --output-dir outputs/xtrainer_mj_dev \
+  --instruction "Test MuJoCo via the DeviceEpisodeInfo adapter." --port 18760
 ```
+
+Real hardware continues to default to `--tool-profile readonly` (`execute=False`, zero motor enable) and rejects `--tool-profile hybrid` unless the hardware server was started with explicit `--execute`.
 
 ## Safety Invariants
 
@@ -130,8 +144,8 @@ All checks below ran on macOS ARM64 (Python 3.12.16, `mujoco 3.17.0`); hardware 
 | Check / Test | Result | Key Observed Evidence |
 |---|---|---|
 | `doctor --integration dobot_xtrainer` | PASS | `19 ok, 2 warnings, 0 failures, 2 skipped`; lazy MuJoCo import preserved |
-| `scripts/validation/tool_composition.py` | PASS | `8/8` tests (`0.304s`) covering `direct`, `hybrid`, `clean`, and lazy native imports |
-| `tests/test_dobot_xtrainer.py` (Route A regression) | PASS | `4/4` tests (`2.293s`): `readonly` + `--execute` gate, loopback Dobot TCP + SMS/STS + WebSocket Pi0.5, Dashboard HTTP 200 |
-| `tests/test_mock_robot.py` (baseline regression) | PASS | `6/6` tests (`1.755s`) |
-| `tests/test_dobot_xtrainer_mujoco.py` (MuJoCo sim suite) | PASS | `5/5` tests (`8.307s`): FK/IK (`<1 mm`), table/inter-arm collision rejection, RGB-D `pixels` + 2-view `triangulate` + live HTTP `PerceptionService` `segment`, friction contact pick-and-place (`task_success=True`), Hybrid `actor_act` + FK preview + Dashboard, fault replanning |
+| `scripts/validation/tool_composition.py` | PASS | `8/8` tests (`0.270s`) covering `direct`, `hybrid`, `clean`, and lazy native imports |
+| `tests/test_dobot_xtrainer.py` (Route A regression) | PASS | `4/4` tests (`2.289s`): `readonly` + `--execute` gate, loopback Dobot TCP + SMS/STS + WebSocket Pi0.5, Dashboard HTTP 200 |
+| `tests/test_mock_robot.py` (baseline regression) | PASS | `6/6` tests (`1.913s`) |
+| `tests/test_dobot_xtrainer_mujoco.py` (MuJoCo sim suite) | PASS | `6/6` tests (`7.607s`): FK/IK (`<1 mm`), table/inter-arm collision rejection, RGB-D `pixels` + 2-view `triangulate` + live HTTP `PerceptionService` `segment`, friction contact pick-and-place (`task_success=True`), Hybrid `actor_act` + FK preview + Dashboard, fault replanning, and `DeviceEpisodeInfo` device-interface parity (`build_mujoco_xtrainer_devices`) |
 | `tests/verify_dobot_xtrainer_mujoco_e2e.py` (Claude SDK E2E) | PASS (`TASK: PASS`) | Scenario A: `16` turns (`85.2s`), `locate` + contact grasp/lift (`z_max=0.139 m`) + place (`4.4 mm` XY error), `task_success=True`, `65` Dashboard frames. Scenario B (`fault_on_step=3`): `17` turns (`72.7s`), autonomous `capture_scene` replan recovery, `1.1 mm` XY error, `74` Dashboard frames, `task_success=True` |
