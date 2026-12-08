@@ -4,11 +4,13 @@ from __future__ import annotations
 import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import mujoco
 import numpy as np
 
+from ..environment.calibration import XTrainerCalibrationManifest
 from .kinematics import (
     ARMS,
     JOINTS_PER_ARM,
@@ -26,6 +28,7 @@ from .scene import (
     IMAGE_HEIGHT,
     IMAGE_WIDTH,
     build_xtrainer_spec,
+    resolve_scene_calibration,
 )
 
 CAMERA_NAMES = ("top", "left_wrist", "right_wrist")
@@ -85,6 +88,8 @@ class DobotXTrainerMuJoCoSimulator:
         scene_seed: int | None = None,
         randomize_xy_m: float = 0.0,
         camera_perturbation: CameraPerturbationConfig | None = None,
+        calibration: XTrainerCalibrationManifest | Path | str | None = None,
+        use_default_handeye_calibration: bool = True,
     ) -> None:
         self.task_preset = task_preset
         self.control_frequency_hz = float(control_frequency_hz)
@@ -93,6 +98,10 @@ class DobotXTrainerMuJoCoSimulator:
         self.scene_seed = scene_seed
         self.randomize_xy_m = float(randomize_xy_m)
         self.camera_perturbation = camera_perturbation or CameraPerturbationConfig()
+        self.calibration_manifest = resolve_scene_calibration(
+            calibration,
+            use_default_handeye_calibration=use_default_handeye_calibration,
+        )
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xtrainer-mujoco")
         self._closed = False
 
@@ -100,6 +109,8 @@ class DobotXTrainerMuJoCoSimulator:
             task_preset,
             scene_seed=self.scene_seed,
             randomize_xy_m=self.randomize_xy_m,
+            calibration=self.calibration_manifest,
+            use_default_handeye_calibration=False,
         )
         from .scene import TASK_PRESETS
 

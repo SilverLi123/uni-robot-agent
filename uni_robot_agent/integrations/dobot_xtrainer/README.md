@@ -167,6 +167,18 @@ Offline dry-run with fake hardware or MuJoCo bottom-layer devices (zero physical
 
 When hardware calibration is completed, pass `--calibration /path/to/station_calibration.json` (with `physically_verified: true`) without changing any control or tool code.
 
+If your station uses ROS2 `easy_handeye2` calibrated against the vendored `sim/assets/urdf/x_trainer.urdf` (from `kiramint/xtrainer_ros2_sdk`), convert the three `.calib` files directly into an `xtrainer-cal-v1` manifest (auto-loaded by MuJoCo simulation and accepted by `--mode direct --calibration`):
+
+```bash
+.venv/bin/python scripts/dobot_xtrainer/import_handeye_calib.py \
+  --top /path/to/top_cam_cal.calib \
+  --left /path/to/left_cam_cal.calib \
+  --right /path/to/right_cam_cal.calib \
+  --station-id xtrainer-lab-01
+```
+
+This writes gitignored `uni_robot_agent/integrations/dobot_xtrainer/sim/assets/xtrainer_handeye_calibration.json`. Both `mujoco_server.py` (which auto-loads it unless `--cad-nominal-cameras` is passed) and `environment/server.py --mode direct --calibration ...` then share the exact hardware camera extrinsics, mirror-symmetric `XTRAINER_RESET_POSE` arm geometry, and `Rz(±90 deg)` gripper flange alignment.
+
 ## Safety Invariants
 
 - **Fail-closed `readonly` & `--execute` gates**: Connecting `hybrid`/`direct` to an `execute=False` server fails startup before any motion can occur.

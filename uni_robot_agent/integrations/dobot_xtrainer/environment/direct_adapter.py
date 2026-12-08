@@ -239,6 +239,8 @@ class DobotXTrainerDirectAdapter:
             right_mount_quat=self.calibration.mounts["right"].quaternion_wxyz,
             nominal_tcp_offset_m=self.calibration.gripper.nominal_tcp_offset_m,
             flange_to_tip_m=self.calibration.gripper.flange_to_tip_m,
+            calibration=self.calibration,
+            use_default_handeye_calibration=False,
         )
         model = spec.compile()
         data = mujoco.MjData(model)

@@ -5,6 +5,7 @@ import logging
 import math
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,7 @@ from uni_robot_agent.services.environment.contracts import (
 )
 from uni_robot_agent.services.environment.snapshots import CameraFrame, CapturedObservation
 
+from .calibration import XTrainerCalibrationManifest
 from ..sim.kinematics import ARMS, JOINTS_PER_ARM, orientation_distance_rad
 from ..sim.scene import GRIPPER_MAX_OPENING_M, NOMINAL_TCP_OFFSET_M, NOVA2_JOINT_LIMITS
 from ..sim.simulator import CAMERA_NAMES, CameraPerturbationConfig, DobotXTrainerMuJoCoSimulator
@@ -79,6 +81,8 @@ class DobotXTrainerMuJoCoAdapter:
         scene_seed: int | None = None,
         randomize_xy_m: float = 0.0,
         camera_perturbation: CameraPerturbationConfig | None = None,
+        calibration: XTrainerCalibrationManifest | Path | str | None = None,
+        use_default_handeye_calibration: bool = True,
     ) -> None:
         if depth_enabled and not calibration_enabled:
             raise ValueError("Disabling camera calibration requires depth_enabled=False")
@@ -112,6 +116,8 @@ class DobotXTrainerMuJoCoAdapter:
             scene_seed=self.scene_seed,
             randomize_xy_m=self.randomize_xy_m,
             camera_perturbation=self.camera_perturbation,
+            calibration=calibration,
+            use_default_handeye_calibration=use_default_handeye_calibration,
         )
         self.description = self._build_description()
 
@@ -154,6 +160,20 @@ class DobotXTrainerMuJoCoAdapter:
                 "physical_hardware": False,
                 "simulator": "mujoco",
                 "task_preset": self.task_preset,
+                "calibration_station_id": (
+                    self.sim.calibration_manifest.station_id
+                    if self.sim.calibration_manifest is not None
+                    else "xtrainer-cad-nominal"
+                ),
+                "calibration_source": (
+                    self.sim.calibration_manifest.source
+                    if self.sim.calibration_manifest is not None
+                    else "cad_nominal"
+                ),
+                "calibration_physically_verified": bool(
+                    self.sim.calibration_manifest is not None
+                    and self.sim.calibration_manifest.physically_verified
+                ),
                 "goal_region_search": True,
                 "scene_geometry": True,
                 "workspace_bounds": [[-0.35, -0.45, -0.02], [0.35, 0.45, 0.65]],

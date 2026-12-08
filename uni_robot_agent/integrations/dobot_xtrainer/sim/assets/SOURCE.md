@@ -19,6 +19,12 @@
      - `gripper_body.stl`, `gripper_finger_a.stl`, `gripper_finger_b.stl`: slave parallel-jaw gripper and wrist RealSense D405 mount relative to `Link6` flange (`202 mm` flange-to-tip, `187 mm` nominal grasp center)
 4. **embodied-dobot/x-trainer** (`https://github.com/embodied-dobot/x-trainer`) and **HuggingFace Dobot-robot/X-trainer**
    - Source of dual-arm X-Trainer 14-DOF state/action layout (`left_j1..6`, `left_gripper`, `right_j1..6`, `right_gripper`), three RealSense D405 camera roles (`top`, `left_wrist`, `right_wrist`), and 640x480 camera resolution conventions.
+5. **kiramint/xtrainer_ros2_sdk** (`https://github.com/kiramint/xtrainer_ros2_sdk`, `xtrainer_description/urdf/x_trainer.urdf`, pinned revision `6a55d89cddb4a4d1c6cd449ed3ca39ef35226a03`)
+   - Vendored at `urdf/x_trainer.urdf` as the dual-arm ROS2/MoveIt kinematic reference used for `easy_handeye2` hand-eye calibration (`base_link`, `L1_6`, `L2_6`, `L1_gripper_tip`/`L2_gripper_tip` at `+0.195 m` along `L*_6 +Z`).
+   - Exact verified rigid-body frame correspondence to canonical MuJoCo `world` (`EVA` mat center `z=0`):
+     - `T_world_from_urdf_base`: `Rz(-90 deg)` with translation `[+0.05, +0.53, -0.04] m` (both share exact `1.06 m` arm base spacing and identical 6-DOF Nova 2 joint directions).
+     - `T_mj_left_Link6_from_L1_6`: `Rz(-90 deg)`, `dz = -0.000261 m`; `T_mj_right_Link6_from_L2_6`: `Rz(+90 deg)`, `dz = -0.000261 m`.
+   - Local station-specific `easy_handeye2` `.calib` files can be converted via `scripts/dobot_xtrainer/import_handeye_calib.py` into gitignored `xtrainer_handeye_calibration.json` (auto-loaded by `sim/scene.py` and accepted via `--calibration` by both `mujoco_server.py` and `environment/server.py --mode direct`).
 
 ## License
 

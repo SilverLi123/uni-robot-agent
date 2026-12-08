@@ -15,6 +15,7 @@ from uni_robot_agent.services.hosting import HttpServer, create_app, serve
 
 from ..sim.scene import TASK_PRESETS
 from ..sim.simulator import CameraPerturbationConfig
+from .calibration import XTrainerCalibrationManifest
 from .mujoco_adapter import DobotXTrainerMuJoCoAdapter
 
 
@@ -35,6 +36,8 @@ def build_mujoco_service(
     scene_seed: int | None = None,
     randomize_xy_m: float = 0.0,
     camera_perturbation: CameraPerturbationConfig | None = None,
+    calibration: XTrainerCalibrationManifest | Path | str | None = None,
+    use_default_handeye_calibration: bool = True,
 ) -> EnvironmentService:
     if task_preset not in TASK_PRESETS:
         raise ValueError(f"Unknown task_preset {task_preset!r}; choose from {list(TASK_PRESETS)}")
@@ -55,6 +58,8 @@ def build_mujoco_service(
         scene_seed=scene_seed,
         randomize_xy_m=randomize_xy_m,
         camera_perturbation=camera_perturbation,
+        calibration=calibration,
+        use_default_handeye_calibration=use_default_handeye_calibration,
     )
     try:
         info = EpisodeInfo(
@@ -96,6 +101,8 @@ def running_mujoco_xtrainer_server(
     scene_seed: int | None = None,
     randomize_xy_m: float = 0.0,
     camera_perturbation: CameraPerturbationConfig | None = None,
+    calibration: XTrainerCalibrationManifest | Path | str | None = None,
+    use_default_handeye_calibration: bool = True,
     host: str = "127.0.0.1",
     port: int = 0,
 ):
@@ -116,6 +123,8 @@ def running_mujoco_xtrainer_server(
         scene_seed=scene_seed,
         randomize_xy_m=randomize_xy_m,
         camera_perturbation=camera_perturbation,
+        calibration=calibration,
+        use_default_handeye_calibration=use_default_handeye_calibration,
     )
     app = create_app(build_router(service), on_close=service.close)
     server = HttpServer(app, host=host, port=port)
@@ -178,6 +187,17 @@ def main() -> None:
         help="Constant metric depth bias in metres",
     )
     parser.add_argument("--noise-seed", type=int, default=None, help="Deterministic seed for camera/depth perturbations")
+    parser.add_argument(
+        "--calibration",
+        type=Path,
+        default=None,
+        help="Optional XTrainerCalibrationManifest JSON (defaults to local xtrainer_handeye_calibration.json if present)",
+    )
+    parser.add_argument(
+        "--cad-nominal-cameras",
+        action="store_true",
+        help="Ignore local xtrainer_handeye_calibration.json and use CAD-nominal camera poses",
+    )
     args = parser.parse_args()
 
     perturbation = CameraPerturbationConfig(
@@ -203,6 +223,8 @@ def main() -> None:
         scene_seed=args.scene_seed,
         randomize_xy_m=args.randomize_xy_m,
         camera_perturbation=perturbation,
+        calibration=args.calibration,
+        use_default_handeye_calibration=not args.cad_nominal_cameras,
     )
     app = create_app(build_router(service), on_close=service.close)
     try:

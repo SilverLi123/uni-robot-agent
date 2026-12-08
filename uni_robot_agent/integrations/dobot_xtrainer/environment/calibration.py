@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Literal
 
@@ -11,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "sim" / "assets"
 CAD_GEOM_PATH = ASSETS_DIR / "xtrainer_cad_geometry.json"
+HANDEYE_CALIBRATION_PATH = ASSETS_DIR / "xtrainer_handeye_calibration.json"
+VENDORED_URDF_PATH = ASSETS_DIR / "urdf" / "x_trainer.urdf"
 
 DEFAULT_IMAGE_WIDTH = 640
 DEFAULT_IMAGE_HEIGHT = 480
@@ -22,12 +26,58 @@ DEFAULT_LEFT_MOUNT_POS = (0.05, 0.53, -0.04)
 DEFAULT_RIGHT_MOUNT_POS = (0.05, -0.53, -0.04)
 DEFAULT_LEFT_MOUNT_QUAT = (1.0, 0.0, 0.0, 0.0)
 DEFAULT_RIGHT_MOUNT_QUAT = (0.0, 0.0, 0.0, 1.0)
+# Real hardware gripper mounting rotation on Nova 2 Link6 matching x_trainer.urdf L1_6 / L2_6:
+# left_gripper_mount = Rz(+90 deg), right_gripper_mount = Rz(-90 deg).
+DEFAULT_LEFT_GRIPPER_MOUNT_QUAT = (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))
+DEFAULT_RIGHT_GRIPPER_MOUNT_QUAT = (math.sqrt(0.5), 0.0, 0.0, -math.sqrt(0.5))
 DEFAULT_TOP_POS = (-0.48755, 0.0425, 0.91207)
 DEFAULT_TOP_FORWARD = (0.66913, 0.0, -0.74314)
 DEFAULT_TOP_UP = (0.74314, 0.0, 0.66913)
 DEFAULT_WRIST_POS = (-0.003, 0.0863, 0.04022)
 DEFAULT_WRIST_FORWARD = (0.0, -0.01898, 0.99982)
 DEFAULT_WRIST_UP = (0.0, -0.99982, -0.01898)
+
+# ROS REP-103 camera_link (+X fwd, +Y left, +Z up) -> camera_color_optical_frame (+X right, +Y down, +Z fwd).
+ROS_CAMERA_LINK_FROM_OPTICAL = np.array(
+    [
+        [0.0, 0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ],
+    dtype=np.float64,
+)
+
+# Exact rigid-body correspondence between x_trainer.urdf (base_link at left mount, +X toward right mount)
+# and canonical MuJoCo world (EVA mat center z=0, left mount at +Y, right mount at -Y).
+T_WORLD_FROM_URDF_BASE = np.array(
+    [
+        [0.0, 1.0, 0.0, 0.05],
+        [-1.0, 0.0, 0.0, 0.53],
+        [0.0, 0.0, 1.0, -0.04],
+        [0.0, 0.0, 0.0, 1.0],
+    ],
+    dtype=np.float64,
+)
+# Verified constant Link6 frame mapping across all 6-DOF joint angles (max residual < 2.5e-5).
+T_MJ_LEFT_LINK6_FROM_URDF_L1_6 = np.array(
+    [
+        [0.0, 1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, -0.000261],
+        [0.0, 0.0, 0.0, 1.0],
+    ],
+    dtype=np.float64,
+)
+T_MJ_RIGHT_LINK6_FROM_URDF_L2_6 = np.array(
+    [
+        [0.0, -1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, -0.000261],
+        [0.0, 0.0, 0.0, 1.0],
+    ],
+    dtype=np.float64,
+)
 
 
 def _check_finite_vector(values: tuple[float, ...] | list[float], expected_len: int, label: str) -> tuple[float, ...]:
@@ -257,7 +307,18 @@ def default_cad_calibration_manifest(*, station_id: str = "xtrainer-cad-nominal"
 
     k_default = _pinhole_intrinsics_matrix(DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT, DEFAULT_CAMERA_FOVY_DEG)
     t_top = _optical_transform_from_look(top_eye, top_fwd, top_up)
-    t_wrist = _optical_transform_from_look(wrist_pos, wrist_fwd, wrist_up)
+    # Apply the real hardware gripper flange rotations Rz(+90 deg) on left_Link6 and Rz(-90 deg) on right_Link6.
+    t_wrist_mount = np.asarray(_optical_transform_from_look(wrist_pos, wrist_fwd, wrist_up), dtype=np.float64)
+    t_rz_pos90 = np.array(
+        [[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    t_rz_neg90 = np.array(
+        [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    t_left_wrist = (t_rz_pos90 @ t_wrist_mount).tolist()
+    t_right_wrist = (t_rz_neg90 @ t_wrist_mount).tolist()
 
     return XTrainerCalibrationManifest(
         station_id=station_id,
@@ -295,17 +356,206 @@ def default_cad_calibration_manifest(*, station_id: str = "xtrainer-cad-nominal"
                 width=DEFAULT_IMAGE_WIDTH,
                 height=DEFAULT_IMAGE_HEIGHT,
                 intrinsic_K=k_default,
-                T_mount_from_optical=t_wrist,
+                T_mount_from_optical=t_left_wrist,
             ),
             "right_wrist": CameraCalibration(
                 mount_frame="right_link6",
                 width=DEFAULT_IMAGE_WIDTH,
                 height=DEFAULT_IMAGE_HEIGHT,
                 intrinsic_K=k_default,
-                T_mount_from_optical=t_wrist,
+                T_mount_from_optical=t_right_wrist,
             ),
         },
     )
+
+
+def _quat_xyzw_to_rotmat(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
+    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if norm < 1e-9:
+        raise ValueError("Calibration quaternion has zero norm")
+    x, y, z, w = qx / norm, qy / norm, qz / norm, qw / norm
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=np.float64,
+    )
+
+
+def parse_easy_handeye2_calib(path: Path | str) -> dict[str, Any]:
+    """Parse an easy_handeye2 YAML `.calib` file without external YAML dependencies."""
+    file_path = Path(path).resolve()
+    text = file_path.read_text(encoding="utf-8")
+
+    def _get_str(key: str) -> str:
+        m = re.search(rf"^\s+{re.escape(key)}:\s*([^\n#]+)", text, re.MULTILINE)
+        if not m:
+            raise ValueError(f"Missing parameter {key!r} in {file_path}")
+        return m.group(1).strip().strip("'\"")
+
+    def _get_section_float(section: str, key: str) -> float:
+        m = re.search(
+            rf"^\s+{re.escape(section)}:\s*(?:\n\s+\w+:[^\n]*)*?\n\s+{re.escape(key)}:\s*([-+0-9.eE]+)",
+            text,
+            re.MULTILINE,
+        )
+        if not m:
+            raise ValueError(f"Missing transform.{section}.{key} in {file_path}")
+        return float(m.group(1))
+
+    tx = _get_section_float("translation", "x")
+    ty = _get_section_float("translation", "y")
+    tz = _get_section_float("translation", "z")
+    qx = _get_section_float("rotation", "x")
+    qy = _get_section_float("rotation", "y")
+    qz = _get_section_float("rotation", "z")
+    qw = _get_section_float("rotation", "w")
+
+    mat = np.eye(4, dtype=np.float64)
+    mat[:3, :3] = _quat_xyzw_to_rotmat(qx, qy, qz, qw)
+    mat[:3, 3] = [tx, ty, tz]
+    return {
+        "name": _get_str("name"),
+        "calibration_type": _get_str("calibration_type"),
+        "robot_base_frame": _get_str("robot_base_frame"),
+        "robot_effector_frame": _get_str("robot_effector_frame"),
+        "tracking_base_frame": _get_str("tracking_base_frame"),
+        "tracking_marker_frame": _get_str("tracking_marker_frame"),
+        "transform": mat,
+        "source_path": str(file_path),
+    }
+
+
+def _read_urdf_reference_dimensions(urdf_path: Path | None) -> dict[str, float]:
+    """Read key kinematic reference offsets from x_trainer.urdf (arm spacing, link6 z, tip offset)."""
+    defaults = {"arm_spacing_m": 1.06, "link6_dz_m": -0.000261, "urdf_tip_m": 0.195}
+    if urdf_path is None or not urdf_path.is_file():
+        return defaults
+    root = ET.fromstring(urdf_path.read_text(encoding="utf-8"))
+    j_origins: dict[str, list[float]] = {}
+    for joint in root.findall("joint"):
+        name = joint.get("name") or ""
+        origin = joint.find("origin")
+        if origin is not None and origin.get("xyz"):
+            j_origins[name] = [float(v) for v in origin.get("xyz", "").split()]
+    out = dict(defaults)
+    if "J1_1" in j_origins and "J2_1" in j_origins:
+        out["arm_spacing_m"] = float(abs(j_origins["J2_1"][0] - j_origins["J1_1"][0]))
+    if "J1_6" in j_origins:
+        out["link6_dz_m"] = float(j_origins["J1_6"][1] - 0.088004)
+    if "J1_gripper_tip" in j_origins:
+        out["urdf_tip_m"] = float(j_origins["J1_gripper_tip"][2])
+    return out
+
+
+def convert_easy_handeye2_calibrations(
+    *,
+    top_calib: Path | str,
+    left_calib: Path | str,
+    right_calib: Path | str,
+    urdf_path: Path | str | None = VENDORED_URDF_PATH,
+    station_id: str = "xtrainer-handeye-urdf",
+    nominal_tcp_offset_m: float | None = None,
+    flange_to_tip_m: float | None = None,
+    camera_link_to_optical_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    width: int = DEFAULT_IMAGE_WIDTH,
+    height: int = DEFAULT_IMAGE_HEIGHT,
+    fovy_deg: float = DEFAULT_CAMERA_FOVY_DEG,
+) -> XTrainerCalibrationManifest:
+    """Convert easy_handeye2 `.calib` files calibrated against `x_trainer.urdf` into XTrainerCalibrationManifest."""
+    top = parse_easy_handeye2_calib(top_calib)
+    left = parse_easy_handeye2_calib(left_calib)
+    right = parse_easy_handeye2_calib(right_calib)
+
+    if top["calibration_type"] != "eye_on_base" or top["robot_base_frame"] != "base_link":
+        raise ValueError(f"Expected top calibration eye_on_base on base_link, got {top}")
+    if left["calibration_type"] != "eye_in_hand" or left["robot_effector_frame"] != "L1_6":
+        raise ValueError(f"Expected left calibration eye_in_hand on L1_6, got {left}")
+    if right["calibration_type"] != "eye_in_hand" or right["robot_effector_frame"] != "L2_6":
+        raise ValueError(f"Expected right calibration eye_in_hand on L2_6, got {right}")
+
+    urdf_dims = _read_urdf_reference_dimensions(Path(urdf_path) if urdf_path is not None else None)
+    half_spacing = 0.5 * urdf_dims["arm_spacing_m"]
+    link6_dz = urdf_dims["link6_dz_m"]
+
+    t_world_urdf = T_WORLD_FROM_URDF_BASE.copy()
+    t_world_urdf[1, 3] = half_spacing
+    t_mj_l6_from_l1_6 = T_MJ_LEFT_LINK6_FROM_URDF_L1_6.copy()
+    t_mj_l6_from_l1_6[2, 3] = link6_dz
+    t_mj_r6_from_l2_6 = T_MJ_RIGHT_LINK6_FROM_URDF_L2_6.copy()
+    t_mj_r6_from_l2_6[2, 3] = link6_dz
+
+    t_link_opt = ROS_CAMERA_LINK_FROM_OPTICAL.copy()
+    t_link_opt[:3, 3] = np.asarray(camera_link_to_optical_xyz, dtype=np.float64)
+
+    t_world_top_opt = t_world_urdf @ top["transform"] @ t_link_opt
+    t_l6_left_opt = t_mj_l6_from_l1_6 @ left["transform"] @ t_link_opt
+    t_r6_right_opt = t_mj_r6_from_l2_6 @ right["transform"] @ t_link_opt
+
+    k_mat = _pinhole_intrinsics_matrix(width=width, height=height, fovy_deg=fovy_deg)
+    cad_base = default_cad_calibration_manifest(station_id=station_id)
+    resolved_tcp = cad_base.gripper.nominal_tcp_offset_m if nominal_tcp_offset_m is None else float(nominal_tcp_offset_m)
+    resolved_tip = max(
+        resolved_tcp,
+        cad_base.gripper.flange_to_tip_m if flange_to_tip_m is None else float(flange_to_tip_m),
+    )
+
+    return XTrainerCalibrationManifest(
+        station_id=station_id,
+        physically_verified=True,
+        source="easy_handeye2_urdf_v1",
+        mounts={
+            "left": ArmMountCalibration(
+                position_m=(DEFAULT_LEFT_MOUNT_POS[0], half_spacing, DEFAULT_LEFT_MOUNT_POS[2]),
+                quaternion_wxyz=DEFAULT_LEFT_MOUNT_QUAT,
+            ),
+            "right": ArmMountCalibration(
+                position_m=(DEFAULT_RIGHT_MOUNT_POS[0], -half_spacing, DEFAULT_RIGHT_MOUNT_POS[2]),
+                quaternion_wxyz=DEFAULT_RIGHT_MOUNT_QUAT,
+            ),
+        },
+        gripper=GripperCalibration(
+            nominal_tcp_offset_m=resolved_tcp,
+            flange_to_tip_m=resolved_tip,
+            min_opening_m=0.0,
+            max_opening_m=DEFAULT_GRIPPER_MAX_OPENING_M,
+            closed_command=0.0,
+            command_offset_m=0.0,
+            command_scale_m=DEFAULT_GRIPPER_MAX_OPENING_M,
+        ),
+        cameras={
+            "top": CameraCalibration(
+                mount_frame="world",
+                width=width,
+                height=height,
+                intrinsic_K=k_mat,
+                T_mount_from_optical=t_world_top_opt.tolist(),
+            ),
+            "left_wrist": CameraCalibration(
+                mount_frame="left_link6",
+                width=width,
+                height=height,
+                intrinsic_K=k_mat,
+                T_mount_from_optical=t_l6_left_opt.tolist(),
+            ),
+            "right_wrist": CameraCalibration(
+                mount_frame="right_link6",
+                width=width,
+                height=height,
+                intrinsic_K=k_mat,
+                T_mount_from_optical=t_r6_right_opt.tolist(),
+            ),
+        },
+    )
+
+
+def load_default_calibration_manifest(*, station_id: str = "xtrainer-cad-nominal") -> XTrainerCalibrationManifest:
+    """Load local station hand-eye calibration when present, else fall back to CAD-nominal manifest."""
+    if HANDEYE_CALIBRATION_PATH.is_file():
+        return load_calibration_manifest(HANDEYE_CALIBRATION_PATH)
+    return default_cad_calibration_manifest(station_id=station_id)
 
 
 def load_calibration_manifest(path: Path | str) -> XTrainerCalibrationManifest:

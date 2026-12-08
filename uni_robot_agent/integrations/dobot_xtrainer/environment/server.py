@@ -33,9 +33,9 @@ from .hardware import (
     build_realsense_cameras,
 )
 
-# Clean top-down home joints matching sim/scene.py (kept literal to avoid eager MuJoCo import).
-_DIRECT_FAKE_LEFT_HOME = [-1.2133, 0.1906, -1.5517, -0.2098, 1.5707963, -2.784]
-_DIRECT_FAKE_RIGHT_HOME = [-1.1497, 0.1908, -1.5526, -0.2089, 1.5707963, -2.7206]
+# Mirror-symmetric top-down home joints matching sim/scene.py (kept literal to avoid eager MuJoCo import).
+_DIRECT_FAKE_LEFT_HOME = [-1.21559, 0.19024, -1.55216, -0.20887, 1.57088, 1.92593]
+_DIRECT_FAKE_RIGHT_HOME = [1.21559, -0.19024, 1.55216, 0.20887, -1.57088, -1.92593]
 
 
 def build_fake_devices(*, direct_home: bool = False):
