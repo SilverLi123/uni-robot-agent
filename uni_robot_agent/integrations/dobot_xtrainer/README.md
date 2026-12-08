@@ -38,11 +38,11 @@ Physical robot readiness requires hardware calibration; the MuJoCo scene separat
 |---|---|---|
 | Nova 2 link transforms & joint limits | **Verified upstream** (`DOBOT_6Axis_ROS2_V4` `nova2_robot.xacro` rev `0f21e983`) | 6-DOF link offsets/rotations, official `base_link.STL`..`Link6.STL` visual meshes, joint limits `[+-6.28, +-3.14, +-2.79, +-6.28, +-6.28, +-6.28]` rad |
 | 14-DOF state/action layout | **Verified upstream** (`embodied-dobot/x-trainer`, `Dobot-robot/X-trainer`) | Ordered `left_j1..6`, `left_gripper`, `right_j1..6`, `right_gripper` (`0=closed`, `1=open`) |
-| Parallel gripper stroke & nominal TCP | **Verified baseline** (`mujoco-nova-mujoco` `gripper_calibration.yaml`, `physically_verified: false`) | Max jaw opening `0.095 m`, nominal flange-to-grasp-center `0.197 m` along `Link6 +Z` |
+| Parallel gripper stroke & nominal TCP | **CAD nominal + sim stroke** (`scene.py` / optional `xtrainer_cad_geometry.json`, `physically_verified: false`) | Nominal flange-to-grasp-center `0.187 m` along `Link6 +Z` (`flange_to_tip_m = 0.202 m`); max parallel jaw opening `0.095 m` (`GRIPPER_HALF_STROKE_M = 0.0475 m`) |
 | Camera names, resolution, vertical FOV | **Verified upstream** (RealSense D405 spec) | `top`, `left_wrist`, `right_wrist` at `640x480`, `fovy = 58 deg` |
-| Dual-arm base spacing on workbench | **Simulation assumption** | Left mount `[-0.22, +0.34, 0.0] m`, Right mount `[-0.22, -0.34, 0.0] m` for bimanual reachability |
-| Camera extrinsic mounting poses | **Simulation assumption** | Fixed `top` at `[0.52, 0.0, 0.72] m`; wrist cameras at `[0.0, -0.068, 0.045] m` on `Link6`; not hardware hand-eye calibration |
-| Contact pads & tabletop props | **Simulation engineering** | Box proxy link colliders (`mujoco_nova2`), pad friction `1.4` (`condim=4`), `0.05 m` cubes (`0.08 kg`), `implicitfast` @ `25 Hz` |
+| Dual-arm base mounts on workbench | **CAD nominal** (`scene.py` / optional `xtrainer_cad_geometry.json`) | Left mount `[0.05, +0.53, -0.04] m` (`yaw = 0`, `quat_wxyz = [1, 0, 0, 0]`), Right mount `[0.05, -0.53, -0.04] m` (`yaw = pi`, `quat_wxyz = [0, 0, 0, 1]`) over the `0.70 x 0.70 m` EVA mat (`z = 0.0 m`) |
+| Camera extrinsic mounting poses | **CAD nominal** (not physical hand-eye calibration) | Fixed gantry `top` at `[-0.48755, 0.0425, 0.91207] m` (`forward = [0.66913, 0.0, -0.74314]`, `up = [0.74314, 0.0, 0.66913]`); wrist D405 cameras on `Link6` at `[-0.003, 0.0863, 0.04022] m` (`forward = [0.0, -0.01898, 0.99982]`, `up = [0.0, -0.99982, -0.01898]`), facing symmetrically inward at home |
+| Contact pads, colliders & tabletop props | **Simulation engineering + CAD static boxes** | Box proxy link colliders (`mujoco_nova2`), CAD aluminum gantry & control-box static colliders (`DEFAULT_STATIC_COLLIDERS`), optional CAD workstation/gripper STLs with procedural visual fallback, pad friction `1.4` (`condim=4`), `0.05 m` cubes (`0.08 kg`), `implicitfast` @ `25 Hz` |
 
 ## Quick Start
 

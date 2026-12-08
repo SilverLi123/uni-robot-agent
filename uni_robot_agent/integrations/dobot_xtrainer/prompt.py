@@ -19,7 +19,7 @@ Completion:
 
 SIM_SYSTEM_RULES = """Simulated Dobot X-Trainer MuJoCo environment layout:
 - Dual Dobot Nova 2 arms ('left' mounted at y>0, 'right' mounted at y<0) over a flat tabletop work surface at z = 0.0 m.
-- Each arm's control_pose is the registered center between inner parallel-jaw finger pads (<arm>_grasp_site, 0.197 m from Link6 flange).
+- Each arm's control_pose is the registered center between inner parallel-jaw finger pads (<arm>_grasp_site, {tcp_offset_m:.3f} m from Link6 flange).
 - Local +Z points toward the fingertips (left home top-down orientation [roll=3.1416, pitch=0, yaw=0] / quat_wxyz=[0, 1, 0, 0]; right home top-down orientation [roll=3.1416, pitch=0, yaw=3.1416] / quat_wxyz=[0, 0, 1, 0], keeping both wrist D405 cameras facing inward), and jaws close along +/-X; calibrated pad opening spans [0.0, 0.095] m (normalized [0, 1]).
 - Three calibrated RGB-D cameras ('top', 'left_wrist', 'right_wrist') provide aligned RGB, metric depth, intrinsic_K, and T_world_from_optical.
 
@@ -39,7 +39,12 @@ def build(context: PromptContext) -> Prompt:
     robot_id = episode.description.environment.metadata.get("robot_id", "dobot-xtrainer") if episode else "dobot-xtrainer"
 
     is_sim = episode is not None and isinstance(episode.description, EpisodeInfo)
-    rules = SIM_SYSTEM_RULES if is_sim else DEVICE_SYSTEM_RULES
+    if is_sim:
+        arms = episode.description.environment.arms
+        tcp_offset_m = float(arms[0].rotation_radius_m) if arms and arms[0].rotation_radius_m else 0.187
+        rules = SIM_SYSTEM_RULES.format(tcp_offset_m=tcp_offset_m)
+    else:
+        rules = DEVICE_SYSTEM_RULES
     profile_label = context.tool_profile
 
     prompt = Prompt(

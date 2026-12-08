@@ -38,10 +38,12 @@ _LIMITS = np.asarray(NOVA2_JOINT_LIMITS, dtype=np.float64)
 
 
 def _grasp_site_description(arm: str) -> str:
+    home_quat = "[0, 1, 0, 0]" if arm == "left" else "[0, 0, 1, 0]"
     return (
         f"Registered center between inner finger pads of the {arm} parallel-jaw gripper "
         f"(nominal {NOMINAL_TCP_OFFSET_M:.3f} m along Link6 +Z). "
-        "Local +Z points forward toward fingertips (world [0, 0, -1] / quat_wxyz=[0, 1, 0, 0] is top-down), "
+        f"Local +Z points forward toward fingertips (world [0, 0, -1] / quat_wxyz={home_quat} is home top-down "
+        "with the wrist camera facing inward), "
         "fingers close along +/-X, +Y completes right-handed frame. Positions in metres, quaternions wxyz, "
         "metric openings in [0.0, 0.095] m (normalized [0, 1])."
     )
