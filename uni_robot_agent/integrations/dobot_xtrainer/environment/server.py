@@ -303,6 +303,17 @@ def main() -> None:
     parser.add_argument("--fake-hardware", action="store_true", help="Use in-memory fake arms/grippers and synthetic cameras")
     parser.add_argument("--mujoco", action="store_true", help="Back the server with MuJoCo X-Trainer bottom-layer devices")
     parser.add_argument("--task-preset", default="pick_place_red_cube", help="MuJoCo task preset when --mujoco is set")
+    parser.add_argument(
+        "--init-pose",
+        choices=("home", "reset"),
+        default="home",
+        help="MuJoCo initial arm posture when --mujoco is set",
+    )
+    parser.add_argument(
+        "--real-driver-parity",
+        action="store_true",
+        help="When --mujoco is set, use RGB-only cameras, 33.0 Hz, and XTRAINER_RESET_POSE matching X-Trainer-Pi05-Lerobot",
+    )
     parser.add_argument("--calibration", type=Path, default=None, help="Path to JSON calibration manifest (direct mode)")
     parser.add_argument(
         "--allow-unverified-calibration",
@@ -338,9 +349,13 @@ def main() -> None:
     elif args.mujoco:
         from ..sim.devices import build_mujoco_xtrainer_devices
 
+        mj_hz = 33.0 if args.real_driver_parity else min(float(args.control_hz), 33.0)
+        mj_init = "reset" if args.real_driver_parity else args.init_pose
         devices = build_mujoco_xtrainer_devices(
             task_preset=args.task_preset,
-            control_frequency_hz=min(float(args.control_hz), 25.0),
+            control_frequency_hz=mj_hz,
+            init_pose=mj_init,
+            rgb_only=bool(args.real_driver_parity or args.no_depth),
         )
         physical = False
         pace = False

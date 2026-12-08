@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -86,6 +86,10 @@ class MuJoCoXTrainerArm:
     def connect(self) -> None:
         self.connected = True
 
+    @property
+    def is_connected(self) -> bool:
+        return self.connected
+
     def enable(self) -> None:
         if not self.connected:
             self.connect()
@@ -93,6 +97,10 @@ class MuJoCoXTrainerArm:
 
     def disable(self) -> None:
         self.enabled = False
+
+    def clear_error(self) -> None:
+        """No-op parity hook matching XTrainerDobotArm.clear_error()."""
+        return None
 
     def read_joints(self) -> np.ndarray:
         return self._coord.read_joints(self.side)
@@ -122,6 +130,10 @@ class MuJoCoXTrainerGripper:
     def connect(self) -> None:
         self.connected = True
 
+    @property
+    def is_connected(self) -> bool:
+        return self.connected
+
     def read(self) -> float:
         return self._coord.read_gripper(self.side)
 
@@ -133,8 +145,8 @@ class MuJoCoXTrainerGripper:
         self._coord.release()
 
 
-class MuJoCoXTrainerCamera:
-    """Simulated RealSense D405 camera implementing RealSenseCamera's interface plus RGB-D."""
+class MuJoCoXTrainerRgbCamera:
+    """Simulated RealSense RGB-only camera matching X-Trainer-Pi05-Lerobot XTrainerRealSenseCamera."""
 
     def __init__(self, coordinator: _MuJoCoCoordinator, name: str) -> None:
         if name not in CAMERA_NAMES:
@@ -144,18 +156,26 @@ class MuJoCoXTrainerCamera:
         self.connected = False
         self._coord.register()
 
+    @property
+    def is_connected(self) -> bool:
+        return self.connected
+
     def connect(self) -> None:
         self.connected = True
 
     def read_rgb(self) -> np.ndarray:
         return self._coord.read_rgb(self.name)
 
-    def read_rgbd_calibrated(self) -> dict[str, Any]:
-        return self._coord.read_rgbd_calibrated(self.name)
-
     def close(self) -> None:
         self.connected = False
         self._coord.release()
+
+
+class MuJoCoXTrainerCamera(MuJoCoXTrainerRgbCamera):
+    """Simulated RealSense D405 camera implementing RealSenseCamera's interface plus RGB-D."""
+
+    def read_rgbd_calibrated(self) -> dict[str, Any]:
+        return self._coord.read_rgbd_calibrated(self.name)
 
 
 def build_mujoco_xtrainer_devices(
@@ -163,19 +183,27 @@ def build_mujoco_xtrainer_devices(
     *,
     task_preset: str = "pick_place_red_cube",
     control_frequency_hz: float = 25.0,
+    init_pose: Literal["home", "reset"] = "home",
+    rgb_only: bool = False,
 ) -> dict[str, Any]:
-    """Build bottom-layer X-Trainer arm/gripper/camera objects backed by MuJoCo physics."""
+    """Build bottom-layer X-Trainer arm/gripper/camera objects backed by MuJoCo physics.
+
+    Pass ``rgb_only=True, init_pose='reset', control_frequency_hz=33.0`` for exact interface
+    parity with ``X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/``.
+    """
     owns_sim = sim is None
     resolved_sim = sim or DobotXTrainerMuJoCoSimulator(
         task_preset=task_preset,
         control_frequency_hz=control_frequency_hz,
+        init_pose=init_pose,
     )
     coord = _MuJoCoCoordinator(resolved_sim, owns_sim=owns_sim)
+    cam_cls = MuJoCoXTrainerRgbCamera if rgb_only else MuJoCoXTrainerCamera
     return {
         "left_arm": MuJoCoXTrainerArm(coord, "left"),
         "right_arm": MuJoCoXTrainerArm(coord, "right"),
         "left_gripper": MuJoCoXTrainerGripper(coord, "left"),
         "right_gripper": MuJoCoXTrainerGripper(coord, "right"),
-        "cameras": {name: MuJoCoXTrainerCamera(coord, name) for name in CAMERA_NAMES},
+        "cameras": {name: cam_cls(coord, name) for name in CAMERA_NAMES},
         "_sim": resolved_sim,
     }

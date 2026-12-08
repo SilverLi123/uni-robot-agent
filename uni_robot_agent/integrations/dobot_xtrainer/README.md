@@ -72,6 +72,8 @@ Available MuJoCo `--task-preset` scenarios (each with an independent physics eva
 - `obstacle_pick_place`: Pick the cylindrical `amber_cylinder` and carry it over an `8 cm` tabletop divider barrier (`center_barrier`, enforced by collision preflight) into the target square.
 
 For robustness & calibration-tolerance evaluation, `mujoco_server.py` / `start_mujoco_server.sh` also accepts:
+- `--real-driver-parity`: Matches `X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/` constraints directly (calibrated RGB-only `--no-depth`, `33.0 Hz` control frequency, and `XTRAINER_RESET_POSE` initial posture) so Direct strategies using multi-view RGB `locate(method="triangulate")` transfer unchanged to the existing RGB-only hardware driver.
+- `--init-pose {home,reset}`: Choose hovering `home` or `XTRAINER_RESET_POSE` (`reset`).
 - `--randomize-xy-m 0.03 --scene-seed 42`: Deterministic tabletop object XY jitter with obstacle/zone clearance checks.
 - `--cal-pos-noise-m 0.008 --cal-rot-noise-deg 1.5 --depth-noise-m 0.003 --depth-bias-m 0.002 --noise-seed 7`: Injects fixed per-episode camera extrinsic calibration error and per-frame depth noise/bias without modifying ground-truth physics.
 

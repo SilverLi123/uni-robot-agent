@@ -6,7 +6,7 @@ import math
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -83,6 +83,7 @@ class DobotXTrainerMuJoCoAdapter:
         camera_perturbation: CameraPerturbationConfig | None = None,
         calibration: XTrainerCalibrationManifest | Path | str | None = None,
         use_default_handeye_calibration: bool = True,
+        init_pose: Literal["home", "reset"] = "home",
     ) -> None:
         if depth_enabled and not calibration_enabled:
             raise ValueError("Disabling camera calibration requires depth_enabled=False")
@@ -99,6 +100,7 @@ class DobotXTrainerMuJoCoAdapter:
         self.scene_seed = scene_seed
         self.randomize_xy_m = float(randomize_xy_m)
         self.camera_perturbation = camera_perturbation or CameraPerturbationConfig()
+        self.init_pose = init_pose
         self._fault_triggered = False
 
         self._lock = threading.RLock()
@@ -118,6 +120,7 @@ class DobotXTrainerMuJoCoAdapter:
             camera_perturbation=self.camera_perturbation,
             calibration=calibration,
             use_default_handeye_calibration=use_default_handeye_calibration,
+            init_pose=self.init_pose,
         )
         self.description = self._build_description()
 
@@ -160,6 +163,7 @@ class DobotXTrainerMuJoCoAdapter:
                 "physical_hardware": False,
                 "simulator": "mujoco",
                 "task_preset": self.task_preset,
+                "init_pose": self.init_pose,
                 "calibration_station_id": (
                     self.sim.calibration_manifest.station_id
                     if self.sim.calibration_manifest is not None

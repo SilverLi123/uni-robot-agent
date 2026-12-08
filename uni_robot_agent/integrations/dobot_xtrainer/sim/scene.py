@@ -64,6 +64,9 @@ DEFAULT_RIGHT_MOUNT_QUAT = (0.0, 0.0, 0.0, 1.0)
 # with both wrist D405 cameras facing symmetrically inward toward the workspace center.
 DEFAULT_LEFT_HOME = (-1.21559, 0.19024, -1.55216, -0.20887, 1.57088, 1.92593)
 DEFAULT_RIGHT_HOME = (1.21559, -0.19024, 1.55216, 0.20887, -1.57088, -1.92593)
+# Exact reset joint posture from X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/constants.py.
+RESET_LEFT_HOME = (-1.57, 0.0, -1.57, 0.0, 1.57, 1.57)
+RESET_RIGHT_HOME = (1.57, 0.0, 1.57, 0.0, -1.57, -1.57)
 
 DEFAULT_STATIC_COLLIDERS: tuple[dict[str, Any], ...] = (
     {"name": "gantry_crossbar", "pos": [-0.46, 0.0, 1.085], "half_size": [0.02, 0.66, 0.02]},

@@ -25,7 +25,7 @@ SIM_SYSTEM_RULES = """{env_header}
 
 Localization & Manipulation Workflow:
 1. Call capture_scene first to obtain fresh snapshot_id and camera images.
-2. Call locate (method='segment' when SAM3 is available, method='pixels' on calibrated RGB-D views, or method='triangulate' across two calibrated views) to measure 3D world [x, y, z] coordinates of the target object and placement zone instead of guessing from 2D pixels alone.
+2. {locate_guidance}
 3. Choose the nearer arm (y > 0 -> left; y < 0 -> right). Move first to a safe pre-grasp height (~z = 0.12 m above the cube center) with gripper open (0.095 m or 1.0), then descend linearly to grasp height (~z = 0.028..0.034 m for a 5 cm tabletop cube resting on z = 0.0), call grasp (which closes the jaws onto the cube), verify grasp in observations, lift cleanly (~z = 0.14 m), transport over the target zone center, lower carefully (~z = 0.032..0.036 m), call release, and withdraw upward.
 4. For hybrid_direct, actor_act dispatches 14-DOF joint+gripper chunks on active_groups from ["left", "right"].
 5. If an action reports a replan requirement (reason='replan_required' or execution stopped), call capture_scene to re-observe the current state before planning the next move.
@@ -56,20 +56,34 @@ def build(context: PromptContext) -> Prompt:
                 "Three calibrated RGB-D cameras ('top', 'left_wrist', 'right_wrist') provide aligned RGB, "
                 "metric depth, intrinsic_K, and T_world_from_optical."
             )
+            locate_guidance = (
+                "Call locate (method='segment' when SAM3 is available, method='pixels' on calibrated RGB-D views, "
+                "or method='triangulate' across two calibrated views) to measure 3D world [x, y, z] coordinates of "
+                "the target object and placement zone instead of guessing from 2D pixels alone."
+            )
         elif has_cal:
             camera_summary = (
                 "Three calibrated RGB cameras ('top', 'left_wrist', 'right_wrist') provide RGB, "
                 "intrinsic_K, and T_world_from_optical (no metric depth; use multi-view triangulation)."
+            )
+            locate_guidance = (
+                "Depth is disabled; call locate with method='triangulate' across two calibrated RGB views "
+                "(e.g. 'top' + 'left_wrist' or 'top' + 'right_wrist'; do NOT call method='pixels') to measure "
+                "3D world [x, y, z] coordinates of the target object and placement zone."
             )
         else:
             camera_summary = (
                 "Three uncalibrated RGB cameras ('top', 'left_wrist', 'right_wrist') provide RGB observations "
                 "without depth or metric localization."
             )
+            locate_guidance = (
+                "Use visual observations across 'top' and wrist views to align the gripper iteratively."
+            )
         rules = SIM_SYSTEM_RULES.format(
             env_header=env_header,
             tcp_offset_m=tcp_offset_m,
             camera_summary=camera_summary,
+            locate_guidance=locate_guidance,
         )
     else:
         rules = DEVICE_SYSTEM_RULES

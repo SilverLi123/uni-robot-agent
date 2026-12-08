@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
 
 from uni_robot_agent.artifacts.run import write_json_atomic
 from uni_robot_agent.artifacts.store import ArtifactStore
@@ -38,6 +39,7 @@ def build_mujoco_service(
     camera_perturbation: CameraPerturbationConfig | None = None,
     calibration: XTrainerCalibrationManifest | Path | str | None = None,
     use_default_handeye_calibration: bool = True,
+    init_pose: Literal["home", "reset"] = "home",
 ) -> EnvironmentService:
     if task_preset not in TASK_PRESETS:
         raise ValueError(f"Unknown task_preset {task_preset!r}; choose from {list(TASK_PRESETS)}")
@@ -60,6 +62,7 @@ def build_mujoco_service(
         camera_perturbation=camera_perturbation,
         calibration=calibration,
         use_default_handeye_calibration=use_default_handeye_calibration,
+        init_pose=init_pose,
     )
     try:
         info = EpisodeInfo(
@@ -103,6 +106,7 @@ def running_mujoco_xtrainer_server(
     camera_perturbation: CameraPerturbationConfig | None = None,
     calibration: XTrainerCalibrationManifest | Path | str | None = None,
     use_default_handeye_calibration: bool = True,
+    init_pose: Literal["home", "reset"] = "home",
     host: str = "127.0.0.1",
     port: int = 0,
 ):
@@ -125,6 +129,7 @@ def running_mujoco_xtrainer_server(
         camera_perturbation=camera_perturbation,
         calibration=calibration,
         use_default_handeye_calibration=use_default_handeye_calibration,
+        init_pose=init_pose,
     )
     app = create_app(build_router(service), on_close=service.close)
     server = HttpServer(app, host=host, port=port)
@@ -198,7 +203,25 @@ def main() -> None:
         action="store_true",
         help="Ignore local xtrainer_handeye_calibration.json and use CAD-nominal camera poses",
     )
+    parser.add_argument(
+        "--init-pose",
+        choices=("home", "reset"),
+        default="home",
+        help="Initial arm posture: 'home' (hovering over EVA mat) or 'reset' (XTRAINER_RESET_POSE)",
+    )
+    parser.add_argument(
+        "--real-driver-parity",
+        action="store_true",
+        help=(
+            "Match X-Trainer-Pi05-Lerobot real driver constraints: calibrated RGB-only (--no-depth), "
+            "33.0 Hz control frequency, and XTRAINER_RESET_POSE initial posture"
+        ),
+    )
     args = parser.parse_args()
+
+    depth_enabled = False if args.real_driver_parity else (not args.no_depth)
+    control_hz = 33.0 if args.real_driver_parity else args.control_hz
+    init_pose = "reset" if args.real_driver_parity else args.init_pose
 
     perturbation = CameraPerturbationConfig(
         extrinsic_pos_std_m=args.cal_pos_noise_m,
@@ -214,9 +237,9 @@ def main() -> None:
         robot_id=args.robot_id,
         task_preset=args.task_preset,
         execute=not args.readonly,
-        depth_enabled=not args.no_depth,
+        depth_enabled=depth_enabled,
         calibration_enabled=not args.no_calibration,
-        control_frequency_hz=args.control_hz,
+        control_frequency_hz=control_hz,
         max_episode_steps=args.max_episode_steps,
         max_joint_delta_rad=args.max_joint_delta,
         fault_on_step=args.fault_on_step,
@@ -225,6 +248,7 @@ def main() -> None:
         camera_perturbation=perturbation,
         calibration=args.calibration,
         use_default_handeye_calibration=not args.cad_nominal_cameras,
+        init_pose=init_pose,
     )
     app = create_app(build_router(service), on_close=service.close)
     try:

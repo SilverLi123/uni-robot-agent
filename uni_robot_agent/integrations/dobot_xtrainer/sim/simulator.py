@@ -5,7 +5,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import mujoco
 import numpy as np
@@ -27,6 +27,8 @@ from .scene import (
     GRIPPER_MAX_OPENING_M,
     IMAGE_HEIGHT,
     IMAGE_WIDTH,
+    RESET_LEFT_HOME,
+    RESET_RIGHT_HOME,
     build_xtrainer_spec,
     resolve_scene_calibration,
 )
@@ -90,7 +92,10 @@ class DobotXTrainerMuJoCoSimulator:
         camera_perturbation: CameraPerturbationConfig | None = None,
         calibration: XTrainerCalibrationManifest | Path | str | None = None,
         use_default_handeye_calibration: bool = True,
+        init_pose: Literal["home", "reset"] = "home",
     ) -> None:
+        if init_pose not in ("home", "reset"):
+            raise ValueError(f"init_pose must be 'home' or 'reset', got {init_pose!r}")
         self.task_preset = task_preset
         self.control_frequency_hz = float(control_frequency_hz)
         self.width = int(width)
@@ -98,6 +103,7 @@ class DobotXTrainerMuJoCoSimulator:
         self.scene_seed = scene_seed
         self.randomize_xy_m = float(randomize_xy_m)
         self.camera_perturbation = camera_perturbation or CameraPerturbationConfig()
+        self.init_pose = init_pose
         self.calibration_manifest = resolve_scene_calibration(
             calibration,
             use_default_handeye_calibration=use_default_handeye_calibration,
@@ -119,10 +125,16 @@ class DobotXTrainerMuJoCoSimulator:
         self.data = mujoco.MjData(self.model)
 
         self.substeps_per_tick = max(1, int(round(1.0 / (self.control_frequency_hz * self.model.opt.timestep))))
-        self.home_joints = {
-            "left": np.asarray(DEFAULT_LEFT_HOME, dtype=np.float64),
-            "right": np.asarray(DEFAULT_RIGHT_HOME, dtype=np.float64),
-        }
+        if self.init_pose == "reset":
+            self.home_joints = {
+                "left": np.asarray(RESET_LEFT_HOME, dtype=np.float64),
+                "right": np.asarray(RESET_RIGHT_HOME, dtype=np.float64),
+            }
+        else:
+            self.home_joints = {
+                "left": np.asarray(DEFAULT_LEFT_HOME, dtype=np.float64),
+                "right": np.asarray(DEFAULT_RIGHT_HOME, dtype=np.float64),
+            }
         self.kin = XTrainerKinematics(self.model, home_joints=self.home_joints)
 
         self._arm_ctrl_idx: dict[str, list[int]] = {
@@ -244,6 +256,9 @@ class DobotXTrainerMuJoCoSimulator:
 
     def _solve_clean_home_if_needed(self) -> None:
         """Ensure home joints keep grippers straight down with both wrist D405 cameras facing inward."""
+        if self.init_pose == "reset":
+            self.kin.home_joints = {arm: q.copy() for arm, q in self.home_joints.items()}
+            return
         home_targets = (
             ("left", [0.04, 0.22, 0.23], np.diag([1.0, -1.0, -1.0])),
             ("right", [0.04, -0.22, 0.23], np.diag([-1.0, 1.0, -1.0])),
