@@ -6,6 +6,9 @@ runtime requirements, tool identity and outstanding live validation.
 
 The optional [Antigravity SDK backend](antigravity.md) uses the same executor and
 Qwen gateway with its own lifecycle and pinned GenerateContent dialect.
+The `--agent agy_cli` backend runs an external logged-in `agy` CLI process directly
+over the harness's authenticated HTTP MCP server without requiring a separate model
+gateway.
 
 `uni_robot_agent/agents/` owns agent-specific configuration, SDK lifecycle,
 tool dispatch, event interpretation and native artifact export. `session.py`
@@ -145,6 +148,29 @@ sessions. Each TUI accepts one task; start another TUI for a new task.
 Validate SDK changes against the pinned Claude CLI and a local scripted Messages
 provider, including large image round trips, multiple tool calls, finish, retries
 and cancellation. These checks can run without a commercial model or robot.
+
+## Antigravity CLI (`agy_cli`)
+
+Select `--agent agy_cli --model <agy-model-id>` (for example `gemini-4-neon-medium`
+or any model listed by `agy models`) to run a locally authenticated external `agy`
+CLI process directly against the harness's `HttpMcpServer` and shared executor,
+without configuring `--provider-url` or a separate provider API key.
+
+- **Options**: `--agy-binary` (default `agy`), `--agy-print-timeout-s` (0 inherits
+  `--episode-timeout-s`), and `--agy-effort` (`low|medium|high|xhigh|max`).
+  `--provider-url`, `--provider-profile`, non-`identity` context policies, and
+  `code_as_policy` are rejected at config validation time.
+- **MCP lifecycle**: Each run starts an authenticated loopback `HttpMcpServer`
+  (`NO_PROXY` enforces local bypass while preserving outbound proxies for `agy`),
+  registers a unique temporary server (`ura_<id>`) under a local file lock, and
+  removes it in `finally`/`close()`.
+- **Events & Dashboard**: MCP calls and results publish directly to `EventBus`;
+  the adapter streams `agy --output-format stream-json` into `agy_cli/stream.jsonl`
+  and incrementally mirrors reasoning summaries from the AGY conversation
+  transcript into `ReasoningSummary` events for the live Web Dashboard.
+- **Completion**: Agent success requires an actual accepted `finish` call
+  (`submitted: true`), normal process exit, and clean teardown. Official task
+  success remains owned by the environment service.
 
 ## Program-driven control
 

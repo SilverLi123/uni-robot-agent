@@ -67,7 +67,7 @@ class AgentInterrupted(KeyboardInterrupt):
 class Agent(Protocol):
     """Protocol implemented by all agent backends; max_turns=0 disables the turn cap."""
 
-    model_protocol: str
+    model_protocol: str | None
     capabilities: AgentCapabilities
 
     @classmethod

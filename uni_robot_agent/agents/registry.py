@@ -42,6 +42,7 @@ _BUILTIN_AGENTS: dict[str, str] = {
     "codex": "uni_robot_agent.agents.codex.agent:CodexAgent",
     "opencode": "uni_robot_agent.agents.opencode.agent:OpenCodeAgent",
     "antigravity": "uni_robot_agent.agents.antigravity.agent:AntigravityAgent",
+    "agy_cli": "uni_robot_agent.agents.agy_cli.agent:AgyCliAgent",
     "gemini_cli": "uni_robot_agent.agents.gemini_cli.agent:GeminiCliAgent",
 }
 

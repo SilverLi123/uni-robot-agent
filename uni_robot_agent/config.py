@@ -130,9 +130,10 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
         load_observation_profile(args.observation_profile)
     if agent_enabled:
         agent_backend = get_agent_backend(args.agent_backend)
-        from uni_robot_agent.provider.registry import validate_provider_profile
-        args.provider_profile = args.provider_profile or f"passthrough.{agent_backend.model_protocol}"
-        validate_provider_profile(args.provider_profile, client_protocol=agent_backend.model_protocol)
+        if agent_backend.model_protocol is not None:
+            from uni_robot_agent.provider.registry import validate_provider_profile
+            args.provider_profile = args.provider_profile or f"passthrough.{agent_backend.model_protocol}"
+            validate_provider_profile(args.provider_profile, client_protocol=agent_backend.model_protocol)
         agent_backend.validate_config(args, explicit)
         if args.context_policy != "identity" and not args.provider_url:
             raise ValueError(
@@ -229,7 +230,7 @@ def resolve_agent_model_config(args) -> AgentModelConfig:
     return AgentModelConfig(
         base_url=args.provider_url,
         api_key=args._api_key,
-        adapter=args.provider_profile,
+        adapter=args.provider_profile or "",
         request_timeout_s=args.provider_timeout_s,
         max_retries=args.provider_retries,
         retry_backoff_initial_s=args.provider_retry_backoff_s,
@@ -270,6 +271,9 @@ class AgentConfig(BaseModel):
     gemini_binary: str = "gemini"
     gemini_version: str | None = None
     gemini_bridge_manifest: str | None = None
+    agy_binary: str = "agy"
+    agy_print_timeout_s: int = Field(default=0, ge=0)
+    agy_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     codex_base_prompt: Literal["default", "robot"] = "robot"
     codex_web_search: Literal["disabled", "cached", "live"] | None = None
     mcp_parallel_dispatch: bool = False
@@ -332,6 +336,10 @@ class SessionConfig(BaseModel):
                 name.startswith('gemini_') for name in agent.model_fields_set
             ):
                 raise ValueError("Gemini settings require agent_backend='gemini_cli'")
+            if agent.agent_backend != 'agy_cli' and any(
+                name.startswith('agy_') for name in agent.model_fields_set
+            ):
+                raise ValueError("AGY CLI settings require agent_backend='agy_cli'")
             if agent.agent_backend != 'opencode' and any(
                 name.startswith('opencode_') for name in agent.model_fields_set
             ):
