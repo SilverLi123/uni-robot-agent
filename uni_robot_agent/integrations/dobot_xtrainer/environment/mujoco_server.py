@@ -14,6 +14,7 @@ from uni_robot_agent.services.environment.snapshots import SnapshotStore
 from uni_robot_agent.services.hosting import HttpServer, create_app, serve
 
 from ..sim.scene import TASK_PRESETS
+from ..sim.simulator import CameraPerturbationConfig
 from .mujoco_adapter import DobotXTrainerMuJoCoAdapter
 
 
@@ -31,6 +32,9 @@ def build_mujoco_service(
     max_episode_steps: int = 400,
     max_joint_delta_rad: float = 0.55,
     fault_on_step: int | None = None,
+    scene_seed: int | None = None,
+    randomize_xy_m: float = 0.0,
+    camera_perturbation: CameraPerturbationConfig | None = None,
 ) -> EnvironmentService:
     if task_preset not in TASK_PRESETS:
         raise ValueError(f"Unknown task_preset {task_preset!r}; choose from {list(TASK_PRESETS)}")
@@ -48,6 +52,9 @@ def build_mujoco_service(
         max_episode_steps=max_episode_steps,
         max_joint_delta_rad=max_joint_delta_rad,
         fault_on_step=fault_on_step,
+        scene_seed=scene_seed,
+        randomize_xy_m=randomize_xy_m,
+        camera_perturbation=camera_perturbation,
     )
     try:
         info = EpisodeInfo(
@@ -86,6 +93,9 @@ def running_mujoco_xtrainer_server(
     max_episode_steps: int = 400,
     max_joint_delta_rad: float = 0.55,
     fault_on_step: int | None = None,
+    scene_seed: int | None = None,
+    randomize_xy_m: float = 0.0,
+    camera_perturbation: CameraPerturbationConfig | None = None,
     host: str = "127.0.0.1",
     port: int = 0,
 ):
@@ -103,6 +113,9 @@ def running_mujoco_xtrainer_server(
         max_episode_steps=max_episode_steps,
         max_joint_delta_rad=max_joint_delta_rad,
         fault_on_step=fault_on_step,
+        scene_seed=scene_seed,
+        randomize_xy_m=randomize_xy_m,
+        camera_perturbation=camera_perturbation,
     )
     app = create_app(build_router(service), on_close=service.close)
     server = HttpServer(app, host=host, port=port)
@@ -133,8 +146,47 @@ def main() -> None:
     parser.add_argument("--max-episode-steps", type=int, default=400)
     parser.add_argument("--max-joint-delta", type=float, default=0.55)
     parser.add_argument("--fault-on-step", type=int, default=None, help="Inject one recoverable partial fault on step N")
+    parser.add_argument("--scene-seed", type=int, default=None, help="Deterministic seed for tabletop object randomization")
+    parser.add_argument(
+        "--randomize-xy-m",
+        type=float,
+        default=0.0,
+        help="Optional +/- XY jitter radius in metres for manipulable tabletop objects",
+    )
+    parser.add_argument(
+        "--cal-pos-noise-m",
+        type=float,
+        default=0.0,
+        help="Per-episode camera extrinsic position bias std in metres (calibration robustness test)",
+    )
+    parser.add_argument(
+        "--cal-rot-noise-deg",
+        type=float,
+        default=0.0,
+        help="Per-episode camera extrinsic rotation bias std in degrees (calibration robustness test)",
+    )
+    parser.add_argument(
+        "--depth-noise-m",
+        type=float,
+        default=0.0,
+        help="Per-frame Gaussian metric depth noise std in metres",
+    )
+    parser.add_argument(
+        "--depth-bias-m",
+        type=float,
+        default=0.0,
+        help="Constant metric depth bias in metres",
+    )
+    parser.add_argument("--noise-seed", type=int, default=None, help="Deterministic seed for camera/depth perturbations")
     args = parser.parse_args()
 
+    perturbation = CameraPerturbationConfig(
+        extrinsic_pos_std_m=args.cal_pos_noise_m,
+        extrinsic_rot_std_deg=args.cal_rot_noise_deg,
+        depth_noise_std_m=args.depth_noise_m,
+        depth_bias_m=args.depth_bias_m,
+        seed=args.noise_seed,
+    )
     service = build_mujoco_service(
         args.output_dir,
         episode_id=args.run_id,
@@ -148,6 +200,9 @@ def main() -> None:
         max_episode_steps=args.max_episode_steps,
         max_joint_delta_rad=args.max_joint_delta,
         fault_on_step=args.fault_on_step,
+        scene_seed=args.scene_seed,
+        randomize_xy_m=args.randomize_xy_m,
+        camera_perturbation=perturbation,
     )
     app = create_app(build_router(service), on_close=service.close)
     try:

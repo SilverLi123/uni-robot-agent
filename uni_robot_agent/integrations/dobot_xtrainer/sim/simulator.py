@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any
 
 import mujoco
@@ -30,6 +31,47 @@ from .scene import (
 CAMERA_NAMES = ("top", "left_wrist", "right_wrist")
 
 
+@dataclass(frozen=True)
+class CameraPerturbationConfig:
+    """Optional camera calibration bias and depth noise for robustness testing."""
+
+    extrinsic_pos_std_m: float = 0.0
+    extrinsic_rot_std_deg: float = 0.0
+    depth_noise_std_m: float = 0.0
+    depth_bias_m: float = 0.0
+    seed: int | None = None
+
+    def __post_init__(self) -> None:
+        for field_name in ("extrinsic_pos_std_m", "extrinsic_rot_std_deg", "depth_noise_std_m"):
+            val = float(getattr(self, field_name))
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError(f"{field_name} must be finite and >= 0, got {val!r}")
+        if not math.isfinite(float(self.depth_bias_m)):
+            raise ValueError(f"depth_bias_m must be finite, got {self.depth_bias_m!r}")
+
+    @property
+    def has_extrinsic_perturbation(self) -> bool:
+        return self.extrinsic_pos_std_m > 0.0 or self.extrinsic_rot_std_deg > 0.0
+
+    @property
+    def has_depth_perturbation(self) -> bool:
+        return self.depth_noise_std_m > 0.0 or self.depth_bias_m != 0.0
+
+    @property
+    def is_active(self) -> bool:
+        return self.has_extrinsic_perturbation or self.has_depth_perturbation
+
+
+def _rodrigues_matrix(rotvec: np.ndarray) -> np.ndarray:
+    angle = float(np.linalg.norm(rotvec))
+    if angle < 1e-12:
+        return np.eye(3, dtype=np.float64)
+    axis = rotvec / angle
+    x, y, z = float(axis[0]), float(axis[1]), float(axis[2])
+    skew = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]], dtype=np.float64)
+    return np.eye(3, dtype=np.float64) + math.sin(angle) * skew + (1.0 - math.cos(angle)) * (skew @ skew)
+
+
 class DobotXTrainerMuJoCoSimulator:
     """Single-worker-thread MuJoCo physics and OpenGL offscreen renderer."""
 
@@ -40,15 +82,25 @@ class DobotXTrainerMuJoCoSimulator:
         control_frequency_hz: float = 25.0,
         width: int = IMAGE_WIDTH,
         height: int = IMAGE_HEIGHT,
+        scene_seed: int | None = None,
+        randomize_xy_m: float = 0.0,
+        camera_perturbation: CameraPerturbationConfig | None = None,
     ) -> None:
         self.task_preset = task_preset
         self.control_frequency_hz = float(control_frequency_hz)
         self.width = int(width)
         self.height = int(height)
+        self.scene_seed = scene_seed
+        self.randomize_xy_m = float(randomize_xy_m)
+        self.camera_perturbation = camera_perturbation or CameraPerturbationConfig()
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xtrainer-mujoco")
         self._closed = False
 
-        self.spec = build_xtrainer_spec(task_preset)
+        self.spec = build_xtrainer_spec(
+            task_preset,
+            scene_seed=self.scene_seed,
+            randomize_xy_m=self.randomize_xy_m,
+        )
         from .scene import TASK_PRESETS
 
         self.preset = TASK_PRESETS[task_preset]
@@ -89,12 +141,25 @@ class DobotXTrainerMuJoCoSimulator:
             ]
             for arm in ARMS
         }
-        self._target_geom_id = int(self.model.geom(f"{self.preset.target_object}_geom").id)
-        self._finger_geom_ids = {
-            int(self.model.geom(f"{arm}_finger_{s}_pad_col").id)
-            for arm in ARMS
-            for s in ("a", "b")
+        self._object_names: tuple[str, ...] = tuple(str(obj["name"]) for obj in self.preset.objects)
+        self._object_geom_ids: dict[str, int] = {
+            name: int(self.model.geom(f"{name}_geom").id) for name in self._object_names
         }
+        self._geom_id_to_object: dict[int, str] = {gid: name for name, gid in self._object_geom_ids.items()}
+        self._target_geom_id = self._object_geom_ids[self.preset.target_object]
+        self._arm_finger_geom_ids: dict[str, set[int]] = {
+            arm: {int(self.model.geom(f"{arm}_finger_{s}_pad_col").id) for s in ("a", "b")}
+            for arm in ARMS
+        }
+        self._finger_geom_to_arm: dict[int, str] = {
+            gid: arm for arm, gids in self._arm_finger_geom_ids.items() for gid in gids
+        }
+        self._finger_geom_ids = set(self._finger_geom_to_arm)
+
+        self._extrinsic_deltas: dict[str, np.ndarray] = self._sample_extrinsic_deltas()
+        self._depth_rng = np.random.default_rng(
+            None if self.camera_perturbation.seed is None else int(self.camera_perturbation.seed) + 1009
+        )
 
         self._renderer: mujoco.Renderer | None = None
         self._scene_opt = mujoco.MjvOption()
@@ -103,11 +168,33 @@ class DobotXTrainerMuJoCoSimulator:
 
         self._commanded_joints: dict[str, np.ndarray] = {}
         self._commanded_grippers: dict[str, float] = {"left": 1.0, "right": 1.0}
+        self._initial_object_xyz: dict[str, np.ndarray] = {}
+        self._object_lifted_max_z_m: dict[str, float] = {}
+        self._object_contacted_arms: dict[str, set[str]] = {name: set() for name in self._object_names}
         self._initial_target_xyz = np.zeros(3, dtype=np.float64)
         self._lifted_max_z_m = 0.0
         self._had_finger_contact = False
 
         self._worker.submit(self._init_on_worker).result()
+
+    def _sample_extrinsic_deltas(self) -> dict[str, np.ndarray]:
+        cfg = self.camera_perturbation
+        if not cfg.has_extrinsic_perturbation:
+            return {name: np.eye(4, dtype=np.float64) for name in CAMERA_NAMES}
+        rng = np.random.default_rng(cfg.seed)
+        deltas: dict[str, np.ndarray] = {}
+        pos_std = float(cfg.extrinsic_pos_std_m)
+        rot_std = math.radians(float(cfg.extrinsic_rot_std_deg))
+        for name in CAMERA_NAMES:
+            t_delta = np.eye(4, dtype=np.float64)
+            if pos_std > 0.0:
+                dt = np.clip(rng.normal(0.0, pos_std, size=3), -3.0 * pos_std, 3.0 * pos_std)
+                t_delta[:3, 3] = dt
+            if rot_std > 0.0:
+                rv = np.clip(rng.normal(0.0, rot_std, size=3), -3.0 * rot_std, 3.0 * rot_std)
+                t_delta[:3, :3] = _rodrigues_matrix(rv)
+            deltas[name] = t_delta
+        return deltas
 
     def _init_on_worker(self) -> None:
         mujoco.mj_resetData(self.model, self.data)
@@ -132,7 +219,12 @@ class DobotXTrainerMuJoCoSimulator:
         self.data.qfrc_applied[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
 
-        self._initial_target_xyz = np.asarray(self.data.body(self.preset.target_object).xpos, dtype=np.float64).copy()
+        for name in self._object_names:
+            pos = np.asarray(self.data.body(name).xpos, dtype=np.float64).copy()
+            self._initial_object_xyz[name] = pos
+            self._object_lifted_max_z_m[name] = float(pos[2])
+            self._object_contacted_arms[name] = set()
+        self._initial_target_xyz = self._initial_object_xyz[self.preset.target_object].copy()
         self._lifted_max_z_m = float(self._initial_target_xyz[2])
         self._had_finger_contact = False
 
@@ -309,17 +401,23 @@ class DobotXTrainerMuJoCoSimulator:
         return self._run(_step)
 
     def _record_private_physics_events(self) -> None:
-        obj_pos = np.asarray(self.data.body(self.preset.target_object).xpos, dtype=np.float64)
-        if np.isfinite(obj_pos).all():
-            self._lifted_max_z_m = max(self._lifted_max_z_m, float(obj_pos[2]))
+        for name in self._object_names:
+            obj_pos = np.asarray(self.data.body(name).xpos, dtype=np.float64)
+            if np.isfinite(obj_pos).all():
+                self._object_lifted_max_z_m[name] = max(self._object_lifted_max_z_m[name], float(obj_pos[2]))
+        self._lifted_max_z_m = self._object_lifted_max_z_m[self.preset.target_object]
         for idx in range(int(self.data.ncon)):
             c = self.data.contact[idx]
             g1, g2 = int(c.geom1), int(c.geom2)
-            if (g1 == self._target_geom_id and g2 in self._finger_geom_ids) or (
-                g2 == self._target_geom_id and g1 in self._finger_geom_ids
-            ):
-                self._had_finger_contact = True
-                break
+            obj_name = self._geom_id_to_object.get(g1)
+            arm_name = self._finger_geom_to_arm.get(g2)
+            if obj_name is None or arm_name is None:
+                obj_name = self._geom_id_to_object.get(g2)
+                arm_name = self._finger_geom_to_arm.get(g1)
+            if obj_name is not None and arm_name is not None:
+                self._object_contacted_arms[obj_name].add(arm_name)
+                if obj_name == self.preset.target_object:
+                    self._had_finger_contact = True
 
     def render_cameras(
         self,
@@ -328,11 +426,12 @@ class DobotXTrainerMuJoCoSimulator:
         include_depth: bool = True,
         include_calibration: bool = True,
     ) -> dict[str, dict[str, Any]]:
-        """Render RGB (+ optional metric depth & exact camera calibration) from one frozen state."""
+        """Render RGB (+ optional metric depth & camera calibration) from one frozen state."""
 
         def _render():
             assert self._renderer is not None
             mujoco.mj_forward(self.model, self.data)
+            cfg = self.camera_perturbation
             out: dict[str, dict[str, Any]] = {}
             for name in cameras:
                 self._renderer.disable_depth_rendering()
@@ -345,6 +444,15 @@ class DobotXTrainerMuJoCoSimulator:
                     self._renderer.update_scene(self.data, camera=name, scene_option=self._scene_opt)
                     depth_m = self._renderer.render().astype(np.float32).copy()
                     self._renderer.disable_depth_rendering()
+                    if cfg.has_depth_perturbation:
+                        valid = np.isfinite(depth_m) & (depth_m > 0.01) & (depth_m < 10.0)
+                        noise = (
+                            self._depth_rng.normal(0.0, float(cfg.depth_noise_std_m), size=depth_m.shape).astype(np.float32)
+                            if cfg.depth_noise_std_m > 0.0
+                            else np.float32(0.0)
+                        )
+                        perturbed = np.clip(depth_m + np.float32(cfg.depth_bias_m) + noise, np.float32(0.01), np.float32(10.0))
+                        depth_m = np.where(valid, perturbed, depth_m)
 
                 intrinsic = (
                     camera_intrinsics(self.model, name, width=self.width, height=self.height)
@@ -352,10 +460,17 @@ class DobotXTrainerMuJoCoSimulator:
                     else None
                 )
                 extrinsic = camera_world_from_optical(self.data, name) if include_calibration else None
+                if extrinsic is not None and cfg.has_extrinsic_perturbation:
+                    extrinsic = extrinsic @ self._extrinsic_deltas[name]
+                cal_source = (
+                    "mujoco_pinhole_perturbed"
+                    if cfg.has_extrinsic_perturbation
+                    else "mujoco_pinhole_exact"
+                )
                 cal_meta = (
                     {
                         "status": "valid",
-                        "source": "mujoco_pinhole_exact",
+                        "source": cal_source,
                         "fovy_deg": CAMERA_FOVY_DEG,
                         "pixel_coordinates": "row_col_center",
                     }
@@ -373,73 +488,187 @@ class DobotXTrainerMuJoCoSimulator:
 
         return self._run(_render)
 
-    def target_object_world_pose(self) -> list[float]:
+    def object_world_pose(self, object_name: str) -> list[float]:
         """Private ground-truth helper for external tests and final evaluator (never model-visible)."""
 
         def _read():
             mujoco.mj_forward(self.model, self.data)
-            return np.asarray(self.data.body(self.preset.target_object).xpos, dtype=np.float64).tolist()
+            return np.asarray(self.data.body(object_name).xpos, dtype=np.float64).tolist()
 
         return self._run(_read)
 
-    def evaluate_task(self) -> dict[str, Any]:
-        """Independent physical verification executed only at finish()."""
+    def target_object_world_pose(self) -> list[float]:
+        """Private ground-truth helper for external tests and final evaluator (never model-visible)."""
+        return self.object_world_pose(self.preset.target_object)
 
-        def _eval():
-            # Allow a brief settle check? Read current physical state directly without altering user stop state.
-            mujoco.mj_forward(self.model, self.data)
-            obj_name = self.preset.target_object
-            obj_pos = np.asarray(self.data.body(obj_name).xpos, dtype=np.float64)
-            # Freejoint translational velocity is stored at joint qvel[0:3].
-            obj_vel = np.asarray(self.data.joint(f"{obj_name}_free").qvel[:3], dtype=np.float64)
-            speed_mps = float(np.linalg.norm(obj_vel))
+    def _effective_goals(self) -> tuple[dict[str, Any], ...]:
+        if self.preset.goals:
+            return self.preset.goals
+        return (
+            {
+                "type": "zone",
+                "object": self.preset.target_object,
+                "zone_center_xy": self.preset.target_zone_center_xy,
+                "zone_half_size_xy": self.preset.target_zone_half_size_xy,
+                "object_half_height_m": self.preset.object_half_height_m,
+            },
+        )
 
-            zx, zy = self.preset.target_zone_center_xy
-            hx, hy = self.preset.target_zone_half_size_xy
-            dx = abs(float(obj_pos[0]) - zx)
-            dy = abs(float(obj_pos[1]) - zy)
-            dist_xy = float(math.hypot(dx, dy))
-            in_target_zone = dx <= hx and dy <= hy
-            resting_on_table = 0.015 <= float(obj_pos[2]) <= (self.preset.object_half_height_m + 0.025)
-            settled = speed_mps < 0.08
+    def _evaluate_single_goal(
+        self,
+        goal: dict[str, Any],
+        left_site: np.ndarray,
+        right_site: np.ndarray,
+        state_now: dict[str, Any],
+    ) -> dict[str, Any]:
+        obj_name = str(goal["object"])
+        obj_pos = np.asarray(self.data.body(obj_name).xpos, dtype=np.float64)
+        obj_vel = np.asarray(self.data.joint(f"{obj_name}_free").qvel[:3], dtype=np.float64)
+        speed_mps = float(np.linalg.norm(obj_vel))
+        min_arm_dist = float(min(np.linalg.norm(left_site - obj_pos), np.linalg.norm(right_site - obj_pos)))
+        released = min_arm_dist > 0.065 or all(state_now["arms"][a]["gripper"] >= 0.45 for a in ARMS)
 
-            left_site = np.asarray(self.data.site("left_grasp_site").xpos, dtype=np.float64)
-            right_site = np.asarray(self.data.site("right_grasp_site").xpos, dtype=np.float64)
-            min_arm_dist = float(min(np.linalg.norm(left_site - obj_pos), np.linalg.norm(right_site - obj_pos)))
-            state_now = self._read_state_locked()
-            released = min_arm_dist > 0.065 or all(
-                state_now["arms"][a]["gripper"] >= 0.45 for a in ARMS
-            )
-            lifted = self._lifted_max_z_m >= float(self._initial_target_xyz[2]) + 0.020
-            all_finite = bool(np.isfinite(self.data.qpos).all() and np.isfinite(self.data.qvel).all())
+        init_xyz = self._initial_object_xyz[obj_name]
+        lifted_max_z = float(self._object_lifted_max_z_m[obj_name])
+        lifted = lifted_max_z >= float(init_xyz[2]) + 0.020
+        contacted = sorted(self._object_contacted_arms[obj_name])
+        had_contact = len(contacted) > 0
+        required_arms = tuple(goal.get("require_arms", ()))
+        arms_satisfied = set(required_arms) <= set(contacted)
 
+        gtype = str(goal.get("type", "zone"))
+        if gtype == "stack":
+            base_name = str(goal["base_object"])
+            base_pos = np.asarray(self.data.body(base_name).xpos, dtype=np.float64)
+            base_vel = np.asarray(self.data.joint(f"{base_name}_free").qvel[:3], dtype=np.float64)
+            base_speed = float(np.linalg.norm(base_vel))
+            obj_hh = float(goal.get("object_half_height_m", 0.025))
+            base_hh = float(goal.get("base_half_height_m", 0.025))
+            xy_tol = float(goal.get("xy_tolerance_m", 0.032))
+            z_tol = float(goal.get("z_tolerance_m", 0.015))
+            dist_xy = float(math.hypot(float(obj_pos[0] - base_pos[0]), float(obj_pos[1] - base_pos[1])))
+            expected_dz = base_hh + obj_hh
+            actual_dz = float(obj_pos[2] - base_pos[2])
+            base_resting = 0.015 <= float(base_pos[2]) <= (base_hh + 0.025)
+            aligned_xy = dist_xy <= xy_tol
+            stacked_z = abs(actual_dz - expected_dz) <= z_tol
+            settled = speed_mps < 0.08 and base_speed < 0.08
             success = bool(
-                all_finite
-                and in_target_zone
-                and resting_on_table
+                base_resting
+                and aligned_xy
+                and stacked_z
                 and settled
                 and released
                 and lifted
-                and self._had_finger_contact
+                and had_contact
+                and arms_satisfied
             )
             return {
-                "task_success": success,
-                "task_preset": self.task_preset,
-                "target_object": obj_name,
+                "type": "stack",
+                "object": obj_name,
+                "base_object": base_name,
+                "success": success,
                 "object_final_xyz": np.round(obj_pos, 5).tolist(),
-                "object_initial_xyz": np.round(self._initial_target_xyz, 5).tolist(),
-                "target_zone_center_xy": [zx, zy],
-                "target_zone_half_size_xy": [hx, hy],
+                "object_initial_xyz": np.round(init_xyz, 5).tolist(),
+                "base_final_xyz": np.round(base_pos, 5).tolist(),
                 "distance_to_target_xy_m": round(dist_xy, 5),
-                "in_target_zone": bool(in_target_zone),
-                "resting_on_table": bool(resting_on_table),
+                "in_target_zone": bool(aligned_xy and stacked_z),
+                "aligned_xy": bool(aligned_xy),
+                "stacked_z": bool(stacked_z),
+                "actual_dz_m": round(actual_dz, 5),
+                "expected_dz_m": round(expected_dz, 5),
+                "resting_on_table": bool(base_resting),
                 "settled": bool(settled),
                 "object_speed_mps": round(speed_mps, 5),
                 "released": bool(released),
                 "min_arm_distance_m": round(min_arm_dist, 5),
                 "lifted": bool(lifted),
-                "lifted_max_z_m": round(self._lifted_max_z_m, 5),
-                "had_finger_contact": bool(self._had_finger_contact),
+                "lifted_max_z_m": round(lifted_max_z, 5),
+                "had_finger_contact": bool(had_contact),
+                "contacted_arms": contacted,
+                "required_arms": list(required_arms),
+                "required_arms_satisfied": bool(arms_satisfied),
+            }
+
+        zx, zy = goal["zone_center_xy"]
+        hx, hy = goal["zone_half_size_xy"]
+        obj_hh = float(goal.get("object_half_height_m", self.preset.object_half_height_m))
+        dx = abs(float(obj_pos[0]) - float(zx))
+        dy = abs(float(obj_pos[1]) - float(zy))
+        dist_xy = float(math.hypot(dx, dy))
+        in_target_zone = dx <= float(hx) and dy <= float(hy)
+        resting_on_table = 0.015 <= float(obj_pos[2]) <= (obj_hh + 0.025)
+        settled = speed_mps < 0.08
+        success = bool(
+            in_target_zone
+            and resting_on_table
+            and settled
+            and released
+            and lifted
+            and had_contact
+            and arms_satisfied
+        )
+        return {
+            "type": "zone",
+            "object": obj_name,
+            "success": success,
+            "object_final_xyz": np.round(obj_pos, 5).tolist(),
+            "object_initial_xyz": np.round(init_xyz, 5).tolist(),
+            "target_zone_center_xy": [float(zx), float(zy)],
+            "target_zone_half_size_xy": [float(hx), float(hy)],
+            "distance_to_target_xy_m": round(dist_xy, 5),
+            "in_target_zone": bool(in_target_zone),
+            "resting_on_table": bool(resting_on_table),
+            "settled": bool(settled),
+            "object_speed_mps": round(speed_mps, 5),
+            "released": bool(released),
+            "min_arm_distance_m": round(min_arm_dist, 5),
+            "lifted": bool(lifted),
+            "lifted_max_z_m": round(lifted_max_z, 5),
+            "had_finger_contact": bool(had_contact),
+            "contacted_arms": contacted,
+            "required_arms": list(required_arms),
+            "required_arms_satisfied": bool(arms_satisfied),
+        }
+
+    def evaluate_task(self) -> dict[str, Any]:
+        """Independent physical verification executed only at finish()."""
+
+        def _eval():
+            mujoco.mj_forward(self.model, self.data)
+            left_site = np.asarray(self.data.site("left_grasp_site").xpos, dtype=np.float64)
+            right_site = np.asarray(self.data.site("right_grasp_site").xpos, dtype=np.float64)
+            state_now = self._read_state_locked()
+            all_finite = bool(np.isfinite(self.data.qpos).all() and np.isfinite(self.data.qvel).all())
+
+            goal_reports = [
+                self._evaluate_single_goal(goal, left_site, right_site, state_now)
+                for goal in self._effective_goals()
+            ]
+            primary = goal_reports[0]
+            success = bool(all_finite and all(item["success"] for item in goal_reports))
+            zx, zy = self.preset.target_zone_center_xy
+            hx, hy = self.preset.target_zone_half_size_xy
+            return {
+                "task_success": success,
+                "task_preset": self.task_preset,
+                "target_object": primary["object"],
+                "object_final_xyz": primary["object_final_xyz"],
+                "object_initial_xyz": primary["object_initial_xyz"],
+                "target_zone_center_xy": [float(zx), float(zy)],
+                "target_zone_half_size_xy": [float(hx), float(hy)],
+                "distance_to_target_xy_m": primary["distance_to_target_xy_m"],
+                "in_target_zone": primary["in_target_zone"],
+                "resting_on_table": primary["resting_on_table"],
+                "settled": primary["settled"],
+                "object_speed_mps": primary["object_speed_mps"],
+                "released": primary["released"],
+                "min_arm_distance_m": primary["min_arm_distance_m"],
+                "lifted": primary["lifted"],
+                "lifted_max_z_m": primary["lifted_max_z_m"],
+                "had_finger_contact": primary["had_finger_contact"],
+                "contacted_arms": {name: sorted(arms) for name, arms in self._object_contacted_arms.items()},
+                "goals": goal_reports,
                 "finite_state": all_finite,
             }
 

@@ -284,8 +284,12 @@ class XTrainerKinematics:
             # Finger pads and gripper mount are allowed to contact manipulable objects (not workbench/arms).
             is_tool_1 = ("finger_" in n1) or ("gripper_" in n1)
             is_tool_2 = ("finger_" in n2) or ("gripper_" in n2)
-            is_static_world_1 = n1 in {"workbench", "floor"} or n1.startswith(("gantry_col_", "control_box_col"))
-            is_static_world_2 = n2 in {"workbench", "floor"} or n2.startswith(("gantry_col_", "control_box_col"))
+            is_static_world_1 = n1 in {"workbench", "floor"} or n1.startswith(
+                ("gantry_col_", "control_box_col", "obstacle_col_")
+            )
+            is_static_world_2 = n2 in {"workbench", "floor"} or n2.startswith(
+                ("gantry_col_", "control_box_col", "obstacle_col_")
+            )
 
             if {p1, p2} <= {"left", "right"}:
                 if p1 == p2:

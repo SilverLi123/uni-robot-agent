@@ -77,6 +77,8 @@ class TaskPresetSpec:
     default_instruction: str
     objects: tuple[dict[str, Any], ...]
     zones: tuple[dict[str, Any], ...]
+    goals: tuple[dict[str, Any], ...] = ()
+    obstacles: tuple[dict[str, Any], ...] = ()
 
 
 TASK_PRESETS: dict[str, TaskPresetSpec] = {
@@ -152,6 +154,197 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
             },
         ),
     ),
+    "dual_arm_bimanual_sort": TaskPresetSpec(
+        name="dual_arm_bimanual_sort",
+        target_object="red_cube",
+        distractor_objects=(),
+        target_zone_center_xy=(0.04, 0.07),
+        target_zone_half_size_xy=(0.065, 0.065),
+        object_half_height_m=0.025,
+        default_instruction=(
+            "Sort both cubes using both arms: pick up the red cube on the left and place it "
+            "inside the red-tinted target square on the left-center, and pick up the blue cube "
+            "on the right and place it inside the blue-tinted target square on the right-center. "
+            "Release both cubes and withdraw both arms."
+        ),
+        objects=(
+            {
+                "name": "red_cube",
+                "pos": [0.04, 0.21, 0.025],
+                "size": [0.025, 0.025, 0.025],
+                "rgba": [0.88, 0.14, 0.14, 1.0],
+                "mass": 0.08,
+            },
+            {
+                "name": "blue_cube",
+                "pos": [0.04, -0.21, 0.025],
+                "size": [0.025, 0.025, 0.025],
+                "rgba": [0.14, 0.36, 0.88, 1.0],
+                "mass": 0.08,
+            },
+        ),
+        zones=(
+            {
+                "name": "red_target_zone",
+                "pos": [0.04, 0.07, 0.001],
+                "size": [0.065, 0.065, 0.001],
+                "rgba": [0.82, 0.28, 0.24, 1.0],
+            },
+            {
+                "name": "blue_target_zone",
+                "pos": [0.04, -0.07, 0.001],
+                "size": [0.065, 0.065, 0.001],
+                "rgba": [0.22, 0.44, 0.84, 1.0],
+            },
+        ),
+        goals=(
+            {
+                "type": "zone",
+                "object": "red_cube",
+                "zone_center_xy": (0.04, 0.07),
+                "zone_half_size_xy": (0.065, 0.065),
+                "object_half_height_m": 0.025,
+                "require_arms": ("left",),
+            },
+            {
+                "type": "zone",
+                "object": "blue_cube",
+                "zone_center_xy": (0.04, -0.07),
+                "zone_half_size_xy": (0.065, 0.065),
+                "object_half_height_m": 0.025,
+                "require_arms": ("right",),
+            },
+        ),
+    ),
+    "dual_arm_handover": TaskPresetSpec(
+        name="dual_arm_handover",
+        target_object="red_cube",
+        distractor_objects=(),
+        target_zone_center_xy=(0.04, -0.22),
+        target_zone_half_size_xy=(0.075, 0.075),
+        object_half_height_m=0.025,
+        default_instruction=(
+            "Transfer the red cube from the far-left side of the table to the green target square "
+            "on the far-right side using both arms (pick with the left arm, stage near the center "
+            "or hand over, then pick with the right arm and place inside the green square). "
+            "Release the cube and withdraw both arms."
+        ),
+        objects=(
+            {
+                "name": "red_cube",
+                "pos": [0.04, 0.24, 0.025],
+                "size": [0.025, 0.025, 0.025],
+                "rgba": [0.88, 0.14, 0.14, 1.0],
+                "mass": 0.08,
+            },
+        ),
+        zones=(
+            {
+                "name": "green_target_zone",
+                "pos": [0.04, -0.22, 0.001],
+                "size": [0.075, 0.075, 0.001],
+                "rgba": [0.14, 0.72, 0.28, 1.0],
+            },
+        ),
+        goals=(
+            {
+                "type": "zone",
+                "object": "red_cube",
+                "zone_center_xy": (0.04, -0.22),
+                "zone_half_size_xy": (0.075, 0.075),
+                "object_half_height_m": 0.025,
+                "require_arms": ("left", "right"),
+            },
+        ),
+    ),
+    "stack_red_on_blue": TaskPresetSpec(
+        name="stack_red_on_blue",
+        target_object="red_cube",
+        distractor_objects=("blue_cube",),
+        target_zone_center_xy=(0.04, 0.01),
+        target_zone_half_size_xy=(0.032, 0.032),
+        object_half_height_m=0.025,
+        default_instruction=(
+            "Pick up the red cube on the left and stack it neatly on top of the blue cube near "
+            "the center of the table, then release it and withdraw the arm without knocking the stack over."
+        ),
+        objects=(
+            {
+                "name": "red_cube",
+                "pos": [0.04, 0.17, 0.025],
+                "size": [0.025, 0.025, 0.025],
+                "rgba": [0.88, 0.14, 0.14, 1.0],
+                "mass": 0.08,
+            },
+            {
+                "name": "blue_cube",
+                "pos": [0.04, 0.01, 0.025],
+                "size": [0.025, 0.025, 0.025],
+                "rgba": [0.14, 0.36, 0.88, 1.0],
+                "mass": 0.18,
+            },
+        ),
+        zones=(),
+        goals=(
+            {
+                "type": "stack",
+                "object": "red_cube",
+                "base_object": "blue_cube",
+                "xy_tolerance_m": 0.032,
+                "z_tolerance_m": 0.015,
+                "object_half_height_m": 0.025,
+                "base_half_height_m": 0.025,
+            },
+        ),
+    ),
+    "obstacle_pick_place": TaskPresetSpec(
+        name="obstacle_pick_place",
+        target_object="amber_cylinder",
+        distractor_objects=(),
+        target_zone_center_xy=(0.04, 0.02),
+        target_zone_half_size_xy=(0.075, 0.075),
+        object_half_height_m=0.030,
+        default_instruction=(
+            "Pick up the amber cylinder on the left side of the tabletop divider barrier, lift it "
+            "cleanly over the barrier without colliding, and place it inside the green target square "
+            "on the opposite side. Release it and withdraw the arm."
+        ),
+        objects=(
+            {
+                "name": "amber_cylinder",
+                "shape": "cylinder",
+                "pos": [0.04, 0.23, 0.030],
+                "size": [0.022, 0.030],
+                "rgba": [0.92, 0.62, 0.12, 1.0],
+                "mass": 0.08,
+            },
+        ),
+        zones=(
+            {
+                "name": "green_target_zone",
+                "pos": [0.04, 0.02, 0.001],
+                "size": [0.075, 0.075, 0.001],
+                "rgba": [0.14, 0.72, 0.28, 1.0],
+            },
+        ),
+        obstacles=(
+            {
+                "name": "center_barrier",
+                "pos": [0.04, 0.13, 0.040],
+                "size": [0.11, 0.012, 0.040],
+                "rgba": [0.36, 0.39, 0.44, 1.0],
+            },
+        ),
+        goals=(
+            {
+                "type": "zone",
+                "object": "amber_cylinder",
+                "zone_center_xy": (0.04, 0.02),
+                "zone_half_size_xy": (0.075, 0.075),
+                "object_half_height_m": 0.030,
+            },
+        ),
+    ),
 }
 
 
@@ -181,6 +374,9 @@ def _add_nova2_arm_subtree(
     parent_frame: mujoco.MjsFrame,
     prefix: str,
     mesh_names: dict[str, str],
+    *,
+    nominal_tcp_offset_m: float = NOMINAL_TCP_OFFSET_M,
+    flange_to_tip_m: float = FLANGE_TO_TIP_M,
 ) -> dict[str, str]:
     """Build a single Dobot Nova 2 arm + CAD slave parallel-jaw gripper on parent_frame."""
     # Exact ROS2 V4 / nova2.xml link tree, with base_link flush (z=0) on mounting plate.
@@ -431,17 +627,17 @@ def _add_nova2_arm_subtree(
     mount.add_site(
         name=f"{prefix}grasp_site",
         type=mujoco.mjtGeom.mjGEOM_SPHERE,
-        pos=[0.0, 0.0, NOMINAL_TCP_OFFSET_M],
+        pos=[0.0, 0.0, float(nominal_tcp_offset_m)],
         size=[0.004],
         rgba=[0.1, 0.85, 0.2, 0.0],
     )
 
     finger_joints: list[str] = []
-    # Pad collision boxes sit with inner faces at x=0 when slide=0 and tips flush at FLANGE_TO_TIP_M.
+    # Pad collision boxes sit with inner faces at x=0 when slide=0 and tips flush at flange_to_tip_m.
     pad_half_x = 0.008
     pad_half_y = 0.022
     pad_half_z = 0.023
-    pad_center_z = FLANGE_TO_TIP_M - pad_half_z
+    pad_center_z = float(flange_to_tip_m) - pad_half_z
     for suffix, sign, mesh_key in (
         ("a", 1.0, "gripper_finger_a"),
         ("b", -1.0, "gripper_finger_b"),
@@ -475,8 +671,8 @@ def _add_nova2_arm_subtree(
             fbody.add_geom(
                 name=f"{prefix}finger_{suffix}_pad_vis",
                 type=mujoco.mjtGeom.mjGEOM_BOX,
-                pos=[sign * 0.012, 0.0, 0.5 * (0.102 + FLANGE_TO_TIP_M)],
-                size=[0.012, 0.022, 0.5 * (FLANGE_TO_TIP_M - 0.102)],
+                pos=[sign * 0.012, 0.0, 0.5 * (0.102 + float(flange_to_tip_m))],
+                size=[0.012, 0.022, 0.5 * (float(flange_to_tip_m) - 0.102)],
                 material="finger_jaw_silver",
                 contype=0,
                 conaffinity=0,
@@ -593,10 +789,76 @@ def _add_procedural_workstation_visuals(
         )
 
 
+def _resolve_object_positions(
+    preset: TaskPresetSpec,
+    *,
+    scene_seed: int | None = None,
+    randomize_xy_m: float = 0.0,
+) -> list[list[float]]:
+    """Return per-object initial [x, y, z] positions with optional deterministic XY jitter."""
+    radius = float(randomize_xy_m)
+    if not math.isfinite(radius) or radius < 0.0:
+        raise ValueError(f"randomize_xy_m must be finite and >= 0, got {randomize_xy_m!r}")
+    base_positions = [list(map(float, obj["pos"])) for obj in preset.objects]
+    if radius == 0.0:
+        return base_positions
+
+    rng = np.random.default_rng(scene_seed)
+    placed: list[list[float]] = []
+    for obj, base_pos in zip(preset.objects, base_positions, strict=True):
+        # Compute object footprint radius for clearance checks.
+        size = obj["size"]
+        obj_r = float(size[0]) if obj.get("shape", "box") == "cylinder" else float(max(size[0], size[1]))
+        chosen = list(base_pos)
+        for _ in range(80):
+            cand_x = float(np.clip(base_pos[0] + rng.uniform(-radius, radius), -0.22, 0.24))
+            cand_y = float(np.clip(base_pos[1] + rng.uniform(-radius, radius), -0.27, 0.27))
+            # Check clearance from static tabletop obstacles.
+            blocked = False
+            for obs in preset.obstacles:
+                ox, oy = float(obs["pos"][0]), float(obs["pos"][1])
+                ohx, ohy = float(obs["size"][0]), float(obs["size"][1])
+                if abs(cand_x - ox) < ohx + obj_r + 0.018 and abs(cand_y - oy) < ohy + obj_r + 0.018:
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            # Avoid accidentally spawning inside a target zone if the base pose was outside it.
+            for zone in preset.zones:
+                zx, zy = float(zone["pos"][0]), float(zone["pos"][1])
+                zhx, zhy = float(zone["size"][0]), float(zone["size"][1])
+                base_in_zone = abs(base_pos[0] - zx) <= zhx + obj_r and abs(base_pos[1] - zy) <= zhy + obj_r
+                cand_in_zone = abs(cand_x - zx) <= zhx + obj_r + 0.01 and abs(cand_y - zy) <= zhy + obj_r + 0.01
+                if (not base_in_zone) and cand_in_zone:
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            # Check clearance from already-placed manipulable objects.
+            for prev in placed:
+                if math.hypot(cand_x - prev[0], cand_y - prev[1]) < 2.0 * obj_r + 0.03:
+                    blocked = True
+                    break
+            if not blocked:
+                chosen = [round(cand_x, 5), round(cand_y, 5), base_pos[2]]
+                break
+        placed.append(chosen)
+    return placed
+
+
 def build_xtrainer_spec(
     task_preset: str = "pick_place_red_cube",
     *,
     use_cad_meshes: bool = True,
+    scene_seed: int | None = None,
+    randomize_xy_m: float = 0.0,
+    left_mount: tuple[float, float, float] | list[float] | None = None,
+    right_mount: tuple[float, float, float] | list[float] | None = None,
+    left_mount_quat: tuple[float, float, float, float] | list[float] | None = None,
+    right_mount_quat: tuple[float, float, float, float] | list[float] | None = None,
+    nominal_tcp_offset_m: float | None = None,
+    flange_to_tip_m: float | None = None,
+    include_objects: bool = True,
 ) -> mujoco.MjSpec:
     """Construct the complete dual-arm Dobot X-Trainer MjSpec scene."""
     if task_preset not in TASK_PRESETS:
@@ -756,6 +1018,21 @@ def build_xtrainer_spec(
             mass=0.0,
         )
 
+    # Static tabletop obstacles (visible & colliding, checked by collision preflight).
+    for obs in preset.obstacles:
+        spec.worldbody.add_geom(
+            name=f"obstacle_col_{obs['name']}",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=obs["pos"],
+            size=obs["size"],
+            rgba=obs["rgba"],
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=4,
+            friction=[0.8, 0.005, 0.0001],
+        )
+
     # Overhead RealSense D405 camera on the gantry ("top"), from exact CAD extrinsics.
     top_cfg = CAD_GEOMETRY.get("top_camera", {})
     top_eye = np.array(top_cfg.get("pos", [-0.48755, 0.0425, 0.91207]), dtype=np.float64)
@@ -779,37 +1056,70 @@ def build_xtrainer_spec(
     )
 
     # Mount left and right Nova 2 arms + CAD grippers + wrist D405 cameras.
+    resolved_left_mount = list(DEFAULT_LEFT_MOUNT if left_mount is None else left_mount)
+    resolved_right_mount = list(DEFAULT_RIGHT_MOUNT if right_mount is None else right_mount)
+    resolved_left_quat = list(DEFAULT_LEFT_MOUNT_QUAT if left_mount_quat is None else left_mount_quat)
+    resolved_right_quat = list(DEFAULT_RIGHT_MOUNT_QUAT if right_mount_quat is None else right_mount_quat)
+    resolved_tcp = NOMINAL_TCP_OFFSET_M if nominal_tcp_offset_m is None else float(nominal_tcp_offset_m)
+    resolved_tip = FLANGE_TO_TIP_M if flange_to_tip_m is None else float(flange_to_tip_m)
+
     left_frame = spec.worldbody.add_frame(
         name="left_mount",
-        pos=list(DEFAULT_LEFT_MOUNT),
-        quat=list(DEFAULT_LEFT_MOUNT_QUAT),
+        pos=resolved_left_mount,
+        quat=resolved_left_quat,
     )
     right_frame = spec.worldbody.add_frame(
         name="right_mount",
-        pos=list(DEFAULT_RIGHT_MOUNT),
-        quat=list(DEFAULT_RIGHT_MOUNT_QUAT),
+        pos=resolved_right_mount,
+        quat=resolved_right_quat,
     )
-    _add_nova2_arm_subtree(spec, left_frame, "left_", mesh_names)
-    _add_nova2_arm_subtree(spec, right_frame, "right_", mesh_names)
+    _add_nova2_arm_subtree(
+        spec,
+        left_frame,
+        "left_",
+        mesh_names,
+        nominal_tcp_offset_m=resolved_tcp,
+        flange_to_tip_m=resolved_tip,
+    )
+    _add_nova2_arm_subtree(
+        spec,
+        right_frame,
+        "right_",
+        mesh_names,
+        nominal_tcp_offset_m=resolved_tcp,
+        flange_to_tip_m=resolved_tip,
+    )
 
     # Manipulable tabletop objects (freejoints).
-    for obj in preset.objects:
-        body = spec.worldbody.add_body(name=obj["name"], pos=obj["pos"])
-        body.add_freejoint(name=f"{obj['name']}_free")
-        body.add_geom(
-            name=f"{obj['name']}_geom",
-            type=mujoco.mjtGeom.mjGEOM_BOX,
-            pos=[0.0, 0.0, 0.0],
-            size=obj["size"],
-            rgba=obj["rgba"],
-            mass=obj["mass"],
-            contype=1,
-            conaffinity=1,
-            condim=4,
-            friction=[1.2, 0.008, 0.0002],
-            solref=[0.005, 1.0],
-            solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    if include_objects:
+        resolved_positions = _resolve_object_positions(
+            preset,
+            scene_seed=scene_seed,
+            randomize_xy_m=randomize_xy_m,
         )
+        for obj, pos in zip(preset.objects, resolved_positions, strict=True):
+            body = spec.worldbody.add_body(name=obj["name"], pos=pos)
+            body.add_freejoint(name=f"{obj['name']}_free")
+            shape = str(obj.get("shape", "box")).lower()
+            geom_type = (
+                mujoco.mjtGeom.mjGEOM_CYLINDER
+                if shape == "cylinder"
+                else mujoco.mjtGeom.mjGEOM_BOX
+            )
+            body.add_geom(
+                name=f"{obj['name']}_geom",
+                type=geom_type,
+                pos=[0.0, 0.0, 0.0],
+                size=obj["size"],
+                rgba=obj["rgba"],
+                mass=obj["mass"],
+                contype=1,
+                conaffinity=1,
+                condim=4,
+                friction=[1.2, 0.008, 0.0002],
+                solref=[0.005, 1.0],
+                solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+            )
 
     return spec
 
@@ -818,8 +1128,15 @@ def compile_xtrainer_model(
     task_preset: str = "pick_place_red_cube",
     *,
     use_cad_meshes: bool = True,
+    scene_seed: int | None = None,
+    randomize_xy_m: float = 0.0,
 ) -> tuple[mujoco.MjModel, TaskPresetSpec]:
     """Compile the MuJoCo model and return (MjModel, TaskPresetSpec)."""
-    spec = build_xtrainer_spec(task_preset, use_cad_meshes=use_cad_meshes)
+    spec = build_xtrainer_spec(
+        task_preset,
+        use_cad_meshes=use_cad_meshes,
+        scene_seed=scene_seed,
+        randomize_xy_m=randomize_xy_m,
+    )
     model = spec.compile()
     return model, TASK_PRESETS[task_preset]

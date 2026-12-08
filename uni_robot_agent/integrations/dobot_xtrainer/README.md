@@ -63,6 +63,18 @@ Terminal 1 (MuJoCo physics & RGB-D environment):
   --port 18761
 ```
 
+Available MuJoCo `--task-preset` scenarios (each with an independent physics evaluator):
+- `pick_place_red_cube`: Single-arm pick-and-place of the red cube into the green square.
+- `dual_arm_sort`: Red/blue cubes on opposite sides; pick the red cube to the center green square.
+- `dual_arm_bimanual_sort`: Bimanual sorting requiring **both** arms (`left` places `red_cube` in `red_target_zone`, `right` places `blue_cube` in `blue_target_zone`).
+- `dual_arm_handover`: Far-left to far-right transfer requiring finger contact by **both** `left` and `right` arms.
+- `stack_red_on_blue`: Stack `red_cube` stably on top of `blue_cube` with XY alignment and vertical stacking verification.
+- `obstacle_pick_place`: Pick the cylindrical `amber_cylinder` and carry it over an `8 cm` tabletop divider barrier (`center_barrier`, enforced by collision preflight) into the target square.
+
+For robustness & calibration-tolerance evaluation, `mujoco_server.py` / `start_mujoco_server.sh` also accepts:
+- `--randomize-xy-m 0.03 --scene-seed 42`: Deterministic tabletop object XY jitter with obstacle/zone clearance checks.
+- `--cal-pos-noise-m 0.008 --cal-rot-noise-deg 1.5 --depth-noise-m 0.003 --depth-bias-m 0.002 --noise-seed 7`: Injects fixed per-episode camera extrinsic calibration error and per-frame depth noise/bias without modifying ground-truth physics.
+
 Terminal 2 (Agent + live Web Dashboard at `http://127.0.0.1:18770`):
 
 ```bash

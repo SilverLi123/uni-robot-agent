@@ -31,7 +31,7 @@ from uni_robot_agent.services.environment.snapshots import CameraFrame, Captured
 
 from ..sim.kinematics import ARMS, JOINTS_PER_ARM, orientation_distance_rad
 from ..sim.scene import GRIPPER_MAX_OPENING_M, NOMINAL_TCP_OFFSET_M, NOVA2_JOINT_LIMITS
-from ..sim.simulator import CAMERA_NAMES, DobotXTrainerMuJoCoSimulator
+from ..sim.simulator import CAMERA_NAMES, CameraPerturbationConfig, DobotXTrainerMuJoCoSimulator
 
 _LOGGER = logging.getLogger(__name__)
 _LIMITS = np.asarray(NOVA2_JOINT_LIMITS, dtype=np.float64)
@@ -76,6 +76,9 @@ class DobotXTrainerMuJoCoAdapter:
         max_episode_steps: int = 400,
         max_joint_delta_rad: float = 0.55,
         fault_on_step: int | None = None,
+        scene_seed: int | None = None,
+        randomize_xy_m: float = 0.0,
+        camera_perturbation: CameraPerturbationConfig | None = None,
     ) -> None:
         if depth_enabled and not calibration_enabled:
             raise ValueError("Disabling camera calibration requires depth_enabled=False")
@@ -89,6 +92,9 @@ class DobotXTrainerMuJoCoAdapter:
         self.max_episode_steps = int(max_episode_steps)
         self.max_joint_delta_rad = float(max_joint_delta_rad)
         self.fault_on_step = fault_on_step
+        self.scene_seed = scene_seed
+        self.randomize_xy_m = float(randomize_xy_m)
+        self.camera_perturbation = camera_perturbation or CameraPerturbationConfig()
         self._fault_triggered = False
 
         self._lock = threading.RLock()
@@ -103,6 +109,9 @@ class DobotXTrainerMuJoCoAdapter:
         self.sim = DobotXTrainerMuJoCoSimulator(
             task_preset=task_preset,
             control_frequency_hz=self.control_frequency_hz,
+            scene_seed=self.scene_seed,
+            randomize_xy_m=self.randomize_xy_m,
+            camera_perturbation=self.camera_perturbation,
         )
         self.description = self._build_description()
 
