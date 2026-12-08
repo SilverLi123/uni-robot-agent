@@ -51,9 +51,10 @@ DEFAULT_RIGHT_MOUNT = tuple(CAD_GEOMETRY.get("mounts", {}).get("right", (0.05, -
 DEFAULT_LEFT_MOUNT_QUAT = (1.0, 0.0, 0.0, 0.0)
 DEFAULT_RIGHT_MOUNT_QUAT = (0.0, 0.0, 0.0, 1.0)
 
-# Initial posture hovering symmetrically over the left/right EVA mat ready to grasp.
+# Initial posture hovering symmetrically over the left/right EVA mat ready to grasp,
+# with both wrist D405 cameras facing symmetrically inward toward the workspace center.
 DEFAULT_LEFT_HOME = (-1.2133, 0.1906, -1.5517, -0.2098, 1.5707963, -2.784)
-DEFAULT_RIGHT_HOME = (-1.1497, 0.1908, -1.5526, -0.2089, 1.5707963, 0.421)
+DEFAULT_RIGHT_HOME = (-1.1497, 0.1908, -1.5526, -0.2089, 1.5707963, -2.7206)
 
 DEFAULT_STATIC_COLLIDERS: tuple[dict[str, Any], ...] = (
     {"name": "gantry_crossbar", "pos": [-0.46, 0.0, 1.085], "half_size": [0.02, 0.66, 0.02]},

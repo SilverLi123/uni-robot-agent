@@ -140,11 +140,14 @@ class DobotXTrainerMuJoCoSimulator:
         self._renderer = mujoco.Renderer(self.model, height=self.height, width=self.width)
 
     def _solve_clean_home_if_needed(self) -> None:
-        """Ensure home joints keep grippers oriented straight down over each arm's side."""
-        target_r = np.diag([1.0, -1.0, -1.0])
-        q_target = np.zeros(4, dtype=np.float64)
-        mujoco.mju_mat2Quat(q_target, target_r.reshape(-1))
-        for arm, pos in (("left", [0.04, 0.22, 0.23]), ("right", [0.04, -0.22, 0.23])):
+        """Ensure home joints keep grippers straight down with both wrist D405 cameras facing inward."""
+        home_targets = (
+            ("left", [0.04, 0.22, 0.23], np.diag([1.0, -1.0, -1.0])),
+            ("right", [0.04, -0.22, 0.23], np.diag([-1.0, 1.0, -1.0])),
+        )
+        for arm, pos, target_r in home_targets:
+            q_target = np.zeros(4, dtype=np.float64)
+            mujoco.mju_mat2Quat(q_target, target_r.reshape(-1))
             res = self.kin.solve_ik(
                 arm,
                 pos,
