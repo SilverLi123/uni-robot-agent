@@ -145,7 +145,7 @@ class DobotXTrainerMuJoCoAdapter:
                 "task_preset": self.task_preset,
                 "goal_region_search": True,
                 "scene_geometry": True,
-                "workspace_bounds": [[-0.25, -0.55, -0.02], [0.55, 0.55, 0.70]],
+                "workspace_bounds": [[-0.35, -0.45, -0.02], [0.35, 0.45, 0.65]],
                 "gripper_opening_models": {arm: _opening_model() for arm in ARMS},
             },
         )

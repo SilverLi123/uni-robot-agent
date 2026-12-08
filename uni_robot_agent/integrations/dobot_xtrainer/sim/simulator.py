@@ -144,7 +144,7 @@ class DobotXTrainerMuJoCoSimulator:
         target_r = np.diag([1.0, -1.0, -1.0])
         q_target = np.zeros(4, dtype=np.float64)
         mujoco.mju_mat2Quat(q_target, target_r.reshape(-1))
-        for arm, pos in (("left", [0.06, 0.24, 0.26]), ("right", [0.06, -0.24, 0.26])):
+        for arm, pos in (("left", [0.04, 0.22, 0.23]), ("right", [0.04, -0.22, 0.23])):
             res = self.kin.solve_ik(
                 arm,
                 pos,

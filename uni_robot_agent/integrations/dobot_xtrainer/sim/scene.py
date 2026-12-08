@@ -1,6 +1,7 @@
 """Procedural MjSpec scene builder for the dual-arm Dobot X-Trainer."""
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,16 @@ import numpy as np
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 MESHES_DIR = ASSETS_DIR / "meshes"
+CAD_GEOM_PATH = ASSETS_DIR / "xtrainer_cad_geometry.json"
+
+
+def _load_cad_geometry() -> dict[str, Any]:
+    if CAD_GEOM_PATH.is_file():
+        return json.loads(CAD_GEOM_PATH.read_text(encoding="utf-8"))
+    return {}
+
+
+CAD_GEOMETRY: dict[str, Any] = _load_cad_geometry()
 
 NOVA2_JOINT_LIMITS: tuple[tuple[float, float], ...] = (
     (-6.28, 6.28),
@@ -22,17 +33,36 @@ NOVA2_JOINT_LIMITS: tuple[tuple[float, float], ...] = (
 )
 
 GRIPPER_HALF_STROKE_M = 0.0475
-GRIPPER_MAX_OPENING_M = 2.0 * GRIPPER_HALF_STROKE_M  # 0.095 m per official baseline
-NOMINAL_TCP_OFFSET_M = 0.197
+GRIPPER_MAX_OPENING_M = 2.0 * GRIPPER_HALF_STROKE_M  # 0.095 m max opening across parallel jaws
+NOMINAL_TCP_OFFSET_M = float(
+    CAD_GEOMETRY.get("gripper", {}).get("nominal_tcp_offset_m", 0.187)
+)
+FLANGE_TO_TIP_M = float(
+    CAD_GEOMETRY.get("gripper", {}).get("flange_to_tip_m", 0.202)
+)
 IMAGE_WIDTH = 640
 IMAGE_HEIGHT = 480
 CAMERA_FOVY_DEG = 58.0  # RealSense D405 vertical FOV (~58 deg at 640x480)
 
-DEFAULT_LEFT_MOUNT = (-0.22, 0.34, 0.0)
-DEFAULT_RIGHT_MOUNT = (-0.22, -0.34, 0.0)
-# Initial posture solved offline with grippers pointing vertically down over the tabletop workspace.
-DEFAULT_LEFT_HOME = (-0.82, -0.78, -1.78, -0.58, 1.5707963, -0.82)
-DEFAULT_RIGHT_HOME = (0.82, -0.78, -1.78, -0.58, 1.5707963, 0.82)
+DEFAULT_LEFT_MOUNT = tuple(CAD_GEOMETRY.get("mounts", {}).get("left", (0.05, 0.53, -0.04)))
+DEFAULT_RIGHT_MOUNT = tuple(CAD_GEOMETRY.get("mounts", {}).get("right", (0.05, -0.53, -0.04)))
+# CAD base orientations: left arm y=+0.53 (yaw=0), right arm y=-0.53 (yaw=pi),
+# matching XTRAINER_RESET_POSE (-1.57, 0, -1.57, 0, 1.57, 1.57 | +1.57, 0, +1.57, 0, -1.57, -1.57).
+DEFAULT_LEFT_MOUNT_QUAT = (1.0, 0.0, 0.0, 0.0)
+DEFAULT_RIGHT_MOUNT_QUAT = (0.0, 0.0, 0.0, 1.0)
+
+# Initial posture hovering symmetrically over the left/right EVA mat ready to grasp.
+DEFAULT_LEFT_HOME = (-1.2133, 0.1906, -1.5517, -0.2098, 1.5707963, -2.784)
+DEFAULT_RIGHT_HOME = (-1.1497, 0.1908, -1.5526, -0.2089, 1.5707963, 0.421)
+
+DEFAULT_STATIC_COLLIDERS: tuple[dict[str, Any], ...] = (
+    {"name": "gantry_crossbar", "pos": [-0.46, 0.0, 1.085], "half_size": [0.02, 0.66, 0.02]},
+    {"name": "gantry_post_left", "pos": [-0.46, 0.68, 0.59], "half_size": [0.02, 0.02, 0.60]},
+    {"name": "gantry_post_right", "pos": [-0.46, -0.68, 0.59], "half_size": [0.02, 0.02, 0.60]},
+    {"name": "gantry_base_left", "pos": [-0.385, 0.68, -0.03], "half_size": [0.16, 0.02, 0.02]},
+    {"name": "gantry_base_right", "pos": [-0.385, -0.68, -0.03], "half_size": [0.16, 0.02, 0.02]},
+    {"name": "control_box", "pos": [-0.2712, -0.8757, 0.0692], "half_size": [0.1857, 0.09, 0.1732]},
+)
 
 
 @dataclass(frozen=True)
@@ -53,7 +83,7 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
         name="pick_place_red_cube",
         target_object="red_cube",
         distractor_objects=("blue_cube",),
-        target_zone_center_xy=(0.18, -0.02),
+        target_zone_center_xy=(0.04, -0.01),
         target_zone_half_size_xy=(0.075, 0.075),
         object_half_height_m=0.025,
         default_instruction=(
@@ -63,14 +93,14 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
         objects=(
             {
                 "name": "red_cube",
-                "pos": [0.18, 0.16, 0.025],
+                "pos": [0.04, 0.16, 0.025],
                 "size": [0.025, 0.025, 0.025],
                 "rgba": [0.88, 0.14, 0.14, 1.0],
                 "mass": 0.08,
             },
             {
                 "name": "blue_cube",
-                "pos": [0.22, -0.22, 0.024],
+                "pos": [0.08, -0.18, 0.024],
                 "size": [0.024, 0.024, 0.024],
                 "rgba": [0.14, 0.36, 0.88, 1.0],
                 "mass": 0.08,
@@ -79,7 +109,7 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
         zones=(
             {
                 "name": "green_target_zone",
-                "pos": [0.18, -0.02, 0.001],
+                "pos": [0.04, -0.01, 0.001],
                 "size": [0.075, 0.075, 0.001],
                 "rgba": [0.14, 0.72, 0.28, 1.0],
             },
@@ -89,7 +119,7 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
         name="dual_arm_sort",
         target_object="red_cube",
         distractor_objects=("blue_cube",),
-        target_zone_center_xy=(0.18, 0.0),
+        target_zone_center_xy=(0.04, 0.0),
         target_zone_half_size_xy=(0.08, 0.08),
         object_half_height_m=0.025,
         default_instruction=(
@@ -99,14 +129,14 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
         objects=(
             {
                 "name": "red_cube",
-                "pos": [0.18, 0.20, 0.025],
+                "pos": [0.04, 0.20, 0.025],
                 "size": [0.025, 0.025, 0.025],
                 "rgba": [0.88, 0.14, 0.14, 1.0],
                 "mass": 0.08,
             },
             {
                 "name": "blue_cube",
-                "pos": [0.18, -0.20, 0.025],
+                "pos": [0.04, -0.20, 0.025],
                 "size": [0.025, 0.025, 0.025],
                 "rgba": [0.14, 0.36, 0.88, 1.0],
                 "mass": 0.08,
@@ -115,7 +145,7 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
         zones=(
             {
                 "name": "green_target_zone",
-                "pos": [0.18, 0.0, 0.001],
+                "pos": [0.04, 0.0, 0.001],
                 "size": [0.08, 0.08, 0.001],
                 "rgba": [0.14, 0.72, 0.28, 1.0],
             },
@@ -151,12 +181,12 @@ def _add_nova2_arm_subtree(
     prefix: str,
     mesh_names: dict[str, str],
 ) -> dict[str, str]:
-    """Build a single Dobot Nova 2 arm + parallel-jaw gripper directly on parent_frame."""
-    # Exact ROS2 V4 / nova2.xml link tree.
+    """Build a single Dobot Nova 2 arm + CAD slave parallel-jaw gripper on parent_frame."""
+    # Exact ROS2 V4 / nova2.xml link tree, with base_link flush (z=0) on mounting plate.
     links_spec = [
         {
             "body": f"{prefix}base_link",
-            "pos": [0.0, 0.0, 0.03],
+            "pos": [0.0, 0.0, 0.0],
             "quat": None,
             "joint": None,
             "mesh": mesh_names["base_link"],
@@ -283,13 +313,13 @@ def _add_nova2_arm_subtree(
             name=f"{entry['body']}_visual",
             type=mujoco.mjtGeom.mjGEOM_MESH,
             meshname=entry["mesh"],
-            material="nova_gray",
+            material="nova_pearl",
             contype=0,
             conaffinity=0,
             group=2,
             mass=0.0,
         )
-        # Collision proxy box (group 3, visible toggleable debug, owns link mass).
+        # Collision proxy box (group 3, toggleable debug, owns link mass).
         body.add_geom(
             name=f"{entry['body']}_collision",
             type=mujoco.mjtGeom.mjGEOM_BOX,
@@ -303,12 +333,13 @@ def _add_nova2_arm_subtree(
         )
         parent = body
 
-    # Link6 holds wrist camera and parallel-jaw gripper assembly.
+    # Link6 holds wrist D405 camera and CAD slave parallel-jaw gripper assembly.
     link6 = parent
-    # Camera points toward grasp center along +Z with a slight tilt from wrist mount.
-    cam_pos = np.array([0.0, -0.068, 0.045], dtype=np.float64)
-    cam_target = np.array([0.0, 0.0, 0.22], dtype=np.float64)
-    cam_quat = look_at_quat_wxyz(cam_pos, cam_target, up=np.array([0.0, -1.0, 0.0]))
+    wrist_cfg = CAD_GEOMETRY.get("wrist_camera", {})
+    cam_pos = np.array(wrist_cfg.get("pos_in_link6", [-0.003, 0.0863, 0.04022]), dtype=np.float64)
+    cam_fwd = np.array(wrist_cfg.get("forward_in_link6", [0.0, -0.01898, 0.99982]), dtype=np.float64)
+    cam_up = np.array(wrist_cfg.get("up_in_link6", [0.0, -0.99982, -0.01898]), dtype=np.float64)
+    cam_quat = look_at_quat_wxyz(cam_pos, cam_pos + 0.20 * cam_fwd, up=cam_up)
     link6.add_camera(
         name=f"{prefix}wrist",
         pos=cam_pos.tolist(),
@@ -316,24 +347,69 @@ def _add_nova2_arm_subtree(
         fovy=CAMERA_FOVY_DEG,
     )
 
-    # Parallel-jaw gripper aligned with benchmark_v0 nominal 197mm TCP and 95mm stroke.
+    # Parallel-jaw gripper mounted flush with Link6 flange (z=0), using CAD STL when present.
     mount = link6.add_body(name=f"{prefix}gripper_mount", pos=[0.0, 0.0, 0.0])
-    mount.add_geom(
-        name=f"{prefix}gripper_stem_vis",
-        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
-        pos=[0.0, 0.0, 0.07],
-        size=[0.025, 0.058],
-        material="gripper_dark",
-        contype=0,
-        conaffinity=0,
-        group=2,
-        mass=0.0,
-    )
+    if "gripper_body" in mesh_names:
+        mount.add_geom(
+            name=f"{prefix}gripper_body_vis",
+            type=mujoco.mjtGeom.mjGEOM_MESH,
+            meshname=mesh_names["gripper_body"],
+            material="gripper_dark",
+            contype=0,
+            conaffinity=0,
+            group=2,
+            mass=0.0,
+        )
+    else:
+        mount.add_geom(
+            name=f"{prefix}gripper_stem_vis",
+            type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+            pos=[0.0, 0.0, 0.026],
+            size=[0.034, 0.026],
+            material="gripper_dark",
+            contype=0,
+            conaffinity=0,
+            group=2,
+            mass=0.0,
+        )
+        mount.add_geom(
+            name=f"{prefix}gripper_palm_vis",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[0.0, 0.0, 0.076],
+            size=[0.078, 0.036, 0.026],
+            material="gripper_dark",
+            contype=0,
+            conaffinity=0,
+            group=2,
+            mass=0.0,
+        )
+        mount.add_geom(
+            name=f"{prefix}wrist_cam_bracket_vis",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[0.0, 0.5 * float(cam_pos[1]), float(cam_pos[2])],
+            size=[0.012, 0.5 * abs(float(cam_pos[1])), 0.006],
+            material="gripper_dark",
+            contype=0,
+            conaffinity=0,
+            group=2,
+            mass=0.0,
+        )
+        mount.add_geom(
+            name=f"{prefix}wrist_cam_vis",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=cam_pos.tolist(),
+            size=[0.021, 0.021, 0.012],
+            material="gripper_dark",
+            contype=0,
+            conaffinity=0,
+            group=2,
+            mass=0.0,
+        )
     mount.add_geom(
         name=f"{prefix}gripper_stem_col",
         type=mujoco.mjtGeom.mjGEOM_BOX,
-        pos=[0.0, 0.0, 0.07],
-        size=[0.024, 0.026, 0.055],
+        pos=[0.0, 0.0, 0.025],
+        size=[0.037, 0.037, 0.025],
         rgba=[0.2, 0.7, 0.9, 0.25],
         contype=1,
         conaffinity=1,
@@ -341,26 +417,15 @@ def _add_nova2_arm_subtree(
         mass=0.20,
     )
     mount.add_geom(
-        name=f"{prefix}gripper_palm_vis",
-        type=mujoco.mjtGeom.mjGEOM_BOX,
-        pos=[0.0, 0.0, 0.136],
-        size=[0.062, 0.026, 0.010],
-        material="gripper_dark",
-        contype=0,
-        conaffinity=0,
-        group=2,
-        mass=0.0,
-    )
-    mount.add_geom(
         name=f"{prefix}gripper_palm_col",
         type=mujoco.mjtGeom.mjGEOM_BOX,
-        pos=[0.0, 0.0, 0.136],
-        size=[0.062, 0.026, 0.010],
+        pos=[0.0, 0.0, 0.076],
+        size=[0.078, 0.036, 0.026],
         rgba=[0.2, 0.7, 0.9, 0.25],
         contype=1,
         conaffinity=1,
         group=3,
-        mass=0.15,
+        mass=0.18,
     )
     mount.add_site(
         name=f"{prefix}grasp_site",
@@ -371,13 +436,21 @@ def _add_nova2_arm_subtree(
     )
 
     finger_joints: list[str] = []
-    for suffix, sign in (("a", 1.0), ("b", -1.0)):
+    # Pad collision boxes sit with inner faces at x=0 when slide=0 and tips flush at FLANGE_TO_TIP_M.
+    pad_half_x = 0.008
+    pad_half_y = 0.022
+    pad_half_z = 0.023
+    pad_center_z = FLANGE_TO_TIP_M - pad_half_z
+    for suffix, sign, mesh_key in (
+        ("a", 1.0, "gripper_finger_a"),
+        ("b", -1.0, "gripper_finger_b"),
+    ):
         fbody = mount.add_body(
             name=f"{prefix}finger_{suffix}",
-            pos=[sign * 0.006, 0.0, NOMINAL_TCP_OFFSET_M],
+            pos=[0.0, 0.0, 0.0],
         )
         jname = f"{prefix}finger_{suffix}_slide"
-        fjoint = fbody.add_joint(
+        fbody.add_joint(
             name=jname,
             type=mujoco.mjtJoint.mjJNT_SLIDE,
             axis=[sign, 0.0, 0.0],
@@ -386,20 +459,34 @@ def _add_nova2_arm_subtree(
             armature=0.01,
         )
         finger_joints.append(jname)
-        fbody.add_geom(
-            name=f"{prefix}finger_{suffix}_pad_vis",
-            type=mujoco.mjtGeom.mjGEOM_BOX,
-            size=[0.006, 0.020, 0.026],
-            material="finger_pad_mat",
-            contype=0,
-            conaffinity=0,
-            group=2,
-            mass=0.0,
-        )
+        if mesh_key in mesh_names:
+            fbody.add_geom(
+                name=f"{prefix}finger_{suffix}_pad_vis",
+                type=mujoco.mjtGeom.mjGEOM_MESH,
+                meshname=mesh_names[mesh_key],
+                material="finger_jaw_silver",
+                contype=0,
+                conaffinity=0,
+                group=2,
+                mass=0.0,
+            )
+        else:
+            fbody.add_geom(
+                name=f"{prefix}finger_{suffix}_pad_vis",
+                type=mujoco.mjtGeom.mjGEOM_BOX,
+                pos=[sign * 0.012, 0.0, 0.5 * (0.102 + FLANGE_TO_TIP_M)],
+                size=[0.012, 0.022, 0.5 * (FLANGE_TO_TIP_M - 0.102)],
+                material="finger_jaw_silver",
+                contype=0,
+                conaffinity=0,
+                group=2,
+                mass=0.0,
+            )
         fbody.add_geom(
             name=f"{prefix}finger_{suffix}_pad_col",
             type=mujoco.mjtGeom.mjGEOM_BOX,
-            size=[0.006, 0.020, 0.026],
+            pos=[sign * pad_half_x, 0.0, pad_center_z],
+            size=[pad_half_x, pad_half_y, pad_half_z],
             rgba=[0.95, 0.85, 0.3, 0.3],
             contype=1,
             conaffinity=1,
@@ -436,7 +523,6 @@ def _add_nova2_arm_subtree(
     all_chain = [*bodies, f"{prefix}gripper_mount"]
     for a, b in zip(all_chain[:-1], all_chain[1:]):
         spec.add_exclude(bodyname1=a, bodyname2=b)
-    # Link5 <-> gripper_mount can touch visually near flange neck; base <-> Link2/world exclude.
     spec.add_exclude(bodyname1=f"{prefix}base_link", bodyname2="world")
     spec.add_exclude(bodyname1=f"{prefix}Link5", bodyname2=f"{prefix}gripper_mount")
     for suffix in ("a", "b"):
@@ -452,7 +538,65 @@ def _add_nova2_arm_subtree(
     }
 
 
-def build_xtrainer_spec(task_preset: str = "pick_place_red_cube") -> mujoco.MjSpec:
+def _add_procedural_workstation_visuals(
+    spec: mujoco.MjSpec,
+    colliders: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+) -> None:
+    """Procedural visual fallback matching CAD workstation layout when optional STL exports are absent."""
+    spec.worldbody.add_geom(
+        name="xtrainer_baseplate_fallback",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[-0.13, 0.0, -0.065],
+        size=[0.48, 0.70, 0.015],
+        material="frame_silver",
+        contype=0,
+        conaffinity=0,
+        group=2,
+        mass=0.0,
+    )
+    spec.worldbody.add_geom(
+        name="xtrainer_eva_fallback",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[0.0, 0.0, -0.025],
+        size=[0.35, 0.35, 0.025],
+        material="eva_mat",
+        contype=0,
+        conaffinity=0,
+        group=2,
+        mass=0.0,
+    )
+    for side, y in (("left", DEFAULT_LEFT_MOUNT[1]), ("right", DEFAULT_RIGHT_MOUNT[1])):
+        spec.worldbody.add_geom(
+            name=f"xtrainer_plate_{side}_fallback",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[DEFAULT_LEFT_MOUNT[0], y, -0.045],
+            size=[0.12, 0.085, 0.005],
+            material="plates_dark",
+            contype=0,
+            conaffinity=0,
+            group=2,
+            mass=0.0,
+        )
+    for idx, col_box in enumerate(colliders):
+        is_ctrl = str(col_box["name"]) == "control_box"
+        spec.worldbody.add_geom(
+            name=f"xtrainer_frame_{idx}_fallback",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=col_box["pos"],
+            size=col_box["half_size"],
+            material="control_box_gray" if is_ctrl else "frame_silver",
+            contype=0,
+            conaffinity=0,
+            group=2,
+            mass=0.0,
+        )
+
+
+def build_xtrainer_spec(
+    task_preset: str = "pick_place_red_cube",
+    *,
+    use_cad_meshes: bool = True,
+) -> mujoco.MjSpec:
     """Construct the complete dual-arm Dobot X-Trainer MjSpec scene."""
     if task_preset not in TASK_PRESETS:
         raise ValueError(f"Unknown task_preset {task_preset!r}; choose from {list(TASK_PRESETS)}")
@@ -473,16 +617,21 @@ def build_xtrainer_spec(task_preset: str = "pick_place_red_cube") -> mujoco.MjSp
     # Single <visual> block rule.
     spec.visual.global_.offwidth = IMAGE_WIDTH
     spec.visual.global_.offheight = IMAGE_HEIGHT
-    spec.visual.headlight.ambient = [0.42, 0.42, 0.42]
-    spec.visual.headlight.diffuse = [0.75, 0.75, 0.75]
-    spec.visual.headlight.specular = [0.20, 0.20, 0.20]
+    spec.visual.headlight.ambient = [0.46, 0.46, 0.46]
+    spec.visual.headlight.diffuse = [0.78, 0.78, 0.78]
+    spec.visual.headlight.specular = [0.22, 0.22, 0.22]
 
-    # Materials & Nova 2 meshes.
-    spec.add_material(name="nova_gray", rgba=[0.81, 0.83, 0.91, 1.0], specular=0.35, shininess=0.4)
-    spec.add_material(name="gripper_dark", rgba=[0.22, 0.25, 0.30, 1.0], specular=0.3, shininess=0.4)
-    spec.add_material(name="finger_pad_mat", rgba=[0.90, 0.88, 0.82, 1.0], specular=0.1, shininess=0.2)
-    spec.add_material(name="workbench_mat", rgba=[0.66, 0.65, 0.61, 1.0], specular=0.05, shininess=0.1)
-    spec.add_material(name="floor_mat", rgba=[0.18, 0.19, 0.22, 1.0], specular=0.02, shininess=0.05)
+    # PBR-tuned materials matching real Dobot X-Trainer workstation.
+    spec.add_material(name="nova_pearl", rgba=[0.93, 0.94, 0.96, 1.0], specular=0.35, shininess=0.45)
+    spec.add_material(name="frame_silver", rgba=[0.74, 0.76, 0.79, 1.0], specular=0.55, shininess=0.65)
+    spec.add_material(name="plates_dark", rgba=[0.18, 0.19, 0.22, 1.0], specular=0.25, shininess=0.35)
+    spec.add_material(name="eva_mat", rgba=[0.14, 0.15, 0.17, 1.0], specular=0.04, shininess=0.08)
+    spec.add_material(name="control_box_gray", rgba=[0.84, 0.85, 0.87, 1.0], specular=0.2, shininess=0.3)
+    spec.add_material(name="master_dark", rgba=[0.20, 0.22, 0.25, 1.0], specular=0.25, shininess=0.35)
+    spec.add_material(name="accent_red", rgba=[0.78, 0.18, 0.16, 1.0], specular=0.3, shininess=0.4)
+    spec.add_material(name="gripper_dark", rgba=[0.22, 0.24, 0.28, 1.0], specular=0.3, shininess=0.4)
+    spec.add_material(name="finger_jaw_silver", rgba=[0.78, 0.80, 0.83, 1.0], specular=0.5, shininess=0.55)
+    spec.add_material(name="floor_mat", rgba=[0.24, 0.25, 0.28, 1.0], specular=0.02, shininess=0.05)
 
     mesh_names: dict[str, str] = {}
     for link_name in ("base_link", "Link1", "Link2", "Link3", "Link4", "Link5", "Link6"):
@@ -490,49 +639,109 @@ def build_xtrainer_spec(task_preset: str = "pick_place_red_cube") -> mujoco.MjSp
         spec.add_mesh(name=mname, file=f"{link_name}.STL")
         mesh_names[link_name] = mname
 
-    # Lighting.
+    for cad_key in (
+        "frame_silver",
+        "plates_dark",
+        "eva_mat",
+        "control_box",
+        "master_arms",
+        "accents",
+        "gripper_body",
+        "gripper_finger_a",
+        "gripper_finger_b",
+    ):
+        stl_path = MESHES_DIR / "xtrainer" / f"{cad_key}.stl"
+        if use_cad_meshes and stl_path.is_file():
+            spec.add_mesh(name=f"xtrainer_{cad_key}", file=f"xtrainer/{cad_key}.stl")
+            mesh_names[cad_key] = f"xtrainer_{cad_key}"
+
+    # Studio lighting.
     spec.worldbody.add_light(
         name="overhead_key",
-        pos=[0.4, -0.2, 1.8],
+        pos=[0.35, -0.25, 1.85],
         dir=[-0.2, 0.1, -1.0],
         type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
         diffuse=[0.78, 0.78, 0.78],
-        specular=[0.15, 0.15, 0.15],
+        specular=[0.18, 0.18, 0.18],
     )
     spec.worldbody.add_light(
         name="fill_light",
-        pos=[-0.4, 0.3, 1.5],
+        pos=[-0.45, 0.40, 1.55],
         dir=[0.3, -0.2, -1.0],
         type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
-        diffuse=[0.35, 0.35, 0.35],
-        specular=[0.05, 0.05, 0.05],
+        diffuse=[0.38, 0.38, 0.38],
+        specular=[0.06, 0.06, 0.06],
     )
 
-    # Workbench & floor (top surface at z = 0.0).
+    # Lab bench surface below the rig rubber feet (bottom of CAD feet is z = -0.104 m).
     spec.worldbody.add_geom(
         name="floor",
         type=mujoco.mjtGeom.mjGEOM_PLANE,
-        pos=[0.0, 0.0, -0.75],
+        pos=[0.0, 0.0, -0.104],
         size=[3.0, 3.0, 0.1],
         material="floor_mat",
         contype=1,
         conaffinity=1,
     )
+
+    # Flat contact box matching EVA tabletop mat + aluminum baseplate top workspace (z=0.0).
     spec.worldbody.add_geom(
         name="workbench",
         type=mujoco.mjtGeom.mjGEOM_BOX,
-        pos=[0.05, 0.0, -0.02],
-        size=[0.55, 0.65, 0.02],
-        material="workbench_mat",
+        pos=[-0.13, 0.0, -0.025],
+        size=[0.48, 0.70, 0.025],
+        rgba=[0.14, 0.15, 0.17, 0.0],
         contype=1,
         conaffinity=1,
+        group=3,
         condim=4,
         friction=[0.95, 0.005, 0.0001],
         solref=[0.006, 1.0],
         solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
     )
 
-    # Target zone mat (visual + minimal height).
+    static_colliders = CAD_GEOMETRY.get("static_colliders", DEFAULT_STATIC_COLLIDERS)
+
+    # Visual CAD workstation meshes when present (group=2), with procedural fallback otherwise.
+    cad_visuals = (
+        ("frame_silver", "frame_silver"),
+        ("plates_dark", "plates_dark"),
+        ("eva_mat", "eva_mat"),
+        ("control_box", "control_box_gray"),
+        ("master_arms", "master_dark"),
+        ("accents", "accent_red"),
+    )
+    if all(part_name in mesh_names for part_name, _ in cad_visuals):
+        for part_name, mat_name in cad_visuals:
+            spec.worldbody.add_geom(
+                name=f"xtrainer_{part_name}_vis",
+                type=mujoco.mjtGeom.mjGEOM_MESH,
+                meshname=mesh_names[part_name],
+                material=mat_name,
+                contype=0,
+                conaffinity=0,
+                group=2,
+                mass=0.0,
+            )
+    else:
+        _add_procedural_workstation_visuals(spec, static_colliders)
+
+    # Non-visual static collision boxes for aluminum gantry & control box (group=3).
+    for idx, col_box in enumerate(static_colliders):
+        raw_name = str(col_box["name"])
+        prefix = "control_box_col" if raw_name == "control_box" else f"gantry_col_{idx}"
+        spec.worldbody.add_geom(
+            name=prefix,
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=col_box["pos"],
+            size=col_box["half_size"],
+            rgba=[0.9, 0.3, 0.2, 0.25],
+            contype=1,
+            conaffinity=1,
+            group=3,
+        )
+
+    # Target zone mat on top of EVA mat (visual).
     for zone in preset.zones:
         spec.worldbody.add_geom(
             name=zone["name"],
@@ -546,19 +755,39 @@ def build_xtrainer_spec(task_preset: str = "pick_place_red_cube") -> mujoco.MjSp
             mass=0.0,
         )
 
-    # Overhead RealSense D405-style scene camera named "top".
-    top_eye = np.array([0.52, 0.0, 0.72], dtype=np.float64)
-    top_target = np.array([0.14, 0.0, 0.05], dtype=np.float64)
+    # Overhead RealSense D405 camera on the gantry ("top"), from exact CAD extrinsics.
+    top_cfg = CAD_GEOMETRY.get("top_camera", {})
+    top_eye = np.array(top_cfg.get("pos", [-0.48755, 0.0425, 0.91207]), dtype=np.float64)
+    top_fwd = np.array(top_cfg.get("forward", [0.66913, 0.0, -0.74314]), dtype=np.float64)
+    top_up = np.array(top_cfg.get("up", [0.74314, 0.0, 0.66913]), dtype=np.float64)
     spec.worldbody.add_camera(
         name="top",
         pos=top_eye.tolist(),
-        quat=look_at_quat_wxyz(top_eye, top_target, up=np.array([-1.0, 0.0, 0.0])),
+        quat=look_at_quat_wxyz(top_eye, top_eye + 0.90 * top_fwd, up=top_up),
         fovy=CAMERA_FOVY_DEG,
     )
 
-    # Mount left and right Nova 2 arms + grippers + wrist cameras.
-    left_frame = spec.worldbody.add_frame(name="left_mount", pos=list(DEFAULT_LEFT_MOUNT))
-    right_frame = spec.worldbody.add_frame(name="right_mount", pos=list(DEFAULT_RIGHT_MOUNT))
+    # External 3/4 workstation overview camera (inspection/debug only, not part of CAMERA_NAMES).
+    ov_eye = np.array([1.22, -1.05, 0.88], dtype=np.float64)
+    ov_target = np.array([-0.12, -0.05, 0.16], dtype=np.float64)
+    spec.worldbody.add_camera(
+        name="overview",
+        pos=ov_eye.tolist(),
+        quat=look_at_quat_wxyz(ov_eye, ov_target, up=np.array([0.0, 0.0, 1.0])),
+        fovy=46.0,
+    )
+
+    # Mount left and right Nova 2 arms + CAD grippers + wrist D405 cameras.
+    left_frame = spec.worldbody.add_frame(
+        name="left_mount",
+        pos=list(DEFAULT_LEFT_MOUNT),
+        quat=list(DEFAULT_LEFT_MOUNT_QUAT),
+    )
+    right_frame = spec.worldbody.add_frame(
+        name="right_mount",
+        pos=list(DEFAULT_RIGHT_MOUNT),
+        quat=list(DEFAULT_RIGHT_MOUNT_QUAT),
+    )
     _add_nova2_arm_subtree(spec, left_frame, "left_", mesh_names)
     _add_nova2_arm_subtree(spec, right_frame, "right_", mesh_names)
 
@@ -584,8 +813,12 @@ def build_xtrainer_spec(task_preset: str = "pick_place_red_cube") -> mujoco.MjSp
     return spec
 
 
-def compile_xtrainer_model(task_preset: str = "pick_place_red_cube") -> tuple[mujoco.MjModel, TaskPresetSpec]:
+def compile_xtrainer_model(
+    task_preset: str = "pick_place_red_cube",
+    *,
+    use_cad_meshes: bool = True,
+) -> tuple[mujoco.MjModel, TaskPresetSpec]:
     """Compile the MuJoCo model and return (MjModel, TaskPresetSpec)."""
-    spec = build_xtrainer_spec(task_preset)
+    spec = build_xtrainer_spec(task_preset, use_cad_meshes=use_cad_meshes)
     model = spec.compile()
     return model, TASK_PRESETS[task_preset]
