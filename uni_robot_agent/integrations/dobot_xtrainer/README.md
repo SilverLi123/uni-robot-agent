@@ -142,6 +142,31 @@ Both real hardware (`X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/`) and MuJoCo (
 
 Real hardware continues to default to `--tool-profile readonly` (`execute=False`, zero motor enable) and rejects `--tool-profile hybrid` unless the hardware server was started with explicit `--execute`.
 
+### 5. Hardware Direct Control Framework (`--mode direct` + Calibration Manifest)
+
+`environment/server.py` also supports `--mode direct`, which wraps the identical bottom-layer `left_arm` / `right_arm`, `left_gripper` / `right_gripper`, and `cameras` handles behind `DobotXTrainerDirectAdapter` (`EpisodeInfo`, protocol `4`) using:
+- A typed JSON calibration manifest (`environment/calibration.py`, `XTrainerCalibrationManifest`, schema `xtrainer-cal-v1`) holding base mounts, gripper TCP/opening model, workspace bounds, and per-camera intrinsics & `T_mount_from_optical` (`world`, `left_link6`, `right_link6`).
+- A lazy kinematic-only MuJoCo model for live FK (`control_pose` + wrist camera `T_world_from_optical`), bounded DLS/native IK, workspace bounds enforcement, and self/inter-arm/gantry/workbench collision preflight before any `move_joints()` call.
+- A fail-closed physical calibration gate: when running on real hardware (`physical_hardware=True`) with `--execute`, startup is refused unless the manifest sets `physically_verified: true` (or `--allow-unverified-calibration` is passed explicitly).
+
+Offline dry-run with fake hardware or MuJoCo bottom-layer devices (zero physical motors):
+
+```bash
+# Fake hardware dry-run (calibrated synthetic RGB, manifest FK extrinsics)
+.venv/bin/python -m uni_robot_agent.integrations.dobot_xtrainer.environment.server \
+  --mode direct --fake-hardware --execute --robot-id xtrainer-direct-fake \
+  --output-dir outputs/xtrainer_direct_fake \
+  --instruction "Test hardware Direct adapter on fake devices." --port 18760
+
+# MuJoCo bottom-layer device dry-run (full physics + RGB-D through hardware Direct adapter)
+.venv/bin/python -m uni_robot_agent.integrations.dobot_xtrainer.environment.server \
+  --mode direct --mujoco --execute --robot-id xtrainer-direct-mj \
+  --output-dir outputs/xtrainer_direct_mj \
+  --instruction "Test hardware Direct adapter on MuJoCo devices." --port 18760
+```
+
+When hardware calibration is completed, pass `--calibration /path/to/station_calibration.json` (with `physically_verified: true`) without changing any control or tool code.
+
 ## Safety Invariants
 
 - **Fail-closed `readonly` & `--execute` gates**: Connecting `hybrid`/`direct` to an `execute=False` server fails startup before any motion can occur.

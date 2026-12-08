@@ -17,11 +17,11 @@ Tool usage:
 Completion:
 - Verify the workspace from current RGB observations, then call finish with status="success", "failure", or "give_up" and concise evidence."""
 
-SIM_SYSTEM_RULES = """Simulated Dobot X-Trainer MuJoCo environment layout:
+SIM_SYSTEM_RULES = """{env_header}
 - Dual Dobot Nova 2 arms ('left' mounted at y>0, 'right' mounted at y<0) over a flat tabletop work surface at z = 0.0 m.
 - Each arm's control_pose is the registered center between inner parallel-jaw finger pads (<arm>_grasp_site, {tcp_offset_m:.3f} m from Link6 flange).
 - Local +Z points toward the fingertips (left home top-down orientation [roll=3.1416, pitch=0, yaw=0] / quat_wxyz=[0, 1, 0, 0]; right home top-down orientation [roll=3.1416, pitch=0, yaw=3.1416] / quat_wxyz=[0, 0, 1, 0], keeping both wrist D405 cameras facing inward), and jaws close along +/-X; calibrated pad opening spans [0.0, 0.095] m (normalized [0, 1]).
-- Three calibrated RGB-D cameras ('top', 'left_wrist', 'right_wrist') provide aligned RGB, metric depth, intrinsic_K, and T_world_from_optical.
+- {camera_summary}
 
 Localization & Manipulation Workflow:
 1. Call capture_scene first to obtain fresh snapshot_id and camera images.
@@ -38,11 +38,39 @@ def build(context: PromptContext) -> Prompt:
     instruction = context.task or (episode.instruction if episode else "")
     robot_id = episode.description.environment.metadata.get("robot_id", "dobot-xtrainer") if episode else "dobot-xtrainer"
 
-    is_sim = episode is not None and isinstance(episode.description, EpisodeInfo)
-    if is_sim:
-        arms = episode.description.environment.arms
+    is_episode = episode is not None and isinstance(episode.description, EpisodeInfo)
+    if is_episode:
+        env = episode.description.environment
+        arms = env.arms
         tcp_offset_m = float(arms[0].rotation_radius_m) if arms and arms[0].rotation_radius_m else 0.187
-        rules = SIM_SYSTEM_RULES.format(tcp_offset_m=tcp_offset_m)
+        is_physical = bool(env.metadata.get("physical_hardware", False))
+        env_header = (
+            "Physical Dobot X-Trainer Direct environment layout:"
+            if is_physical
+            else "Simulated Dobot X-Trainer MuJoCo environment layout:"
+        )
+        has_depth = any(cam.has_depth for cam in env.cameras)
+        has_cal = any(cam.has_calibration for cam in env.cameras)
+        if has_depth and has_cal:
+            camera_summary = (
+                "Three calibrated RGB-D cameras ('top', 'left_wrist', 'right_wrist') provide aligned RGB, "
+                "metric depth, intrinsic_K, and T_world_from_optical."
+            )
+        elif has_cal:
+            camera_summary = (
+                "Three calibrated RGB cameras ('top', 'left_wrist', 'right_wrist') provide RGB, "
+                "intrinsic_K, and T_world_from_optical (no metric depth; use multi-view triangulation)."
+            )
+        else:
+            camera_summary = (
+                "Three uncalibrated RGB cameras ('top', 'left_wrist', 'right_wrist') provide RGB observations "
+                "without depth or metric localization."
+            )
+        rules = SIM_SYSTEM_RULES.format(
+            env_header=env_header,
+            tcp_offset_m=tcp_offset_m,
+            camera_summary=camera_summary,
+        )
     else:
         rules = DEVICE_SYSTEM_RULES
     profile_label = context.tool_profile
