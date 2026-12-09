@@ -84,7 +84,7 @@ class DobotXTrainerMuJoCoSimulator:
         self,
         *,
         task_preset: str = "pick_place_red_cube",
-        control_frequency_hz: float = 25.0,
+        control_frequency_hz: float = 33.0,
         width: int = IMAGE_WIDTH,
         height: int = IMAGE_HEIGHT,
         scene_seed: int | None = None,
@@ -92,7 +92,7 @@ class DobotXTrainerMuJoCoSimulator:
         camera_perturbation: CameraPerturbationConfig | None = None,
         calibration: XTrainerCalibrationManifest | Path | str | None = None,
         use_default_handeye_calibration: bool = True,
-        init_pose: Literal["home", "reset"] = "home",
+        init_pose: Literal["home", "reset"] = "reset",
     ) -> None:
         if init_pose not in ("home", "reset"):
             raise ValueError(f"init_pose must be 'home' or 'reset', got {init_pose!r}")
@@ -197,6 +197,23 @@ class DobotXTrainerMuJoCoSimulator:
         self._initial_target_xyz = np.zeros(3, dtype=np.float64)
         self._lifted_max_z_m = 0.0
         self._had_finger_contact = False
+        self._thread_caps: dict[str, dict[str, Any]] = {}
+        for obj in self.preset.objects:
+            if str(obj.get("kind", "")).lower() == "bottle_cap" and obj.get("attached_to"):
+                cname = str(obj["name"])
+                spin_j = self.model.joint(f"{cname}_thread_spin")
+                slide_j = self.model.joint(f"{cname}_thread_slide")
+                weld_id = int(
+                    mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_EQUALITY, f"{cname}_thread_weld")
+                )
+                self._thread_caps[cname] = {
+                    "spin_qpos_adr": int(spin_j.qposadr[0]),
+                    "slide_qpos_adr": int(slide_j.qposadr[0]),
+                    "weld_eq_id": weld_id,
+                    "threshold_rad": float(obj.get("unscrew_threshold_rad", 2.95)),
+                    "unscrewed": False,
+                    "max_spin_rad": 0.0,
+                }
 
         self._worker.submit(self._init_on_worker).result()
 
@@ -247,6 +264,9 @@ class DobotXTrainerMuJoCoSimulator:
             self._initial_object_xyz[name] = pos
             self._object_lifted_max_z_m[name] = float(pos[2])
             self._object_contacted_arms[name] = set()
+        for info in self._thread_caps.values():
+            info["unscrewed"] = False
+            info["max_spin_rad"] = float(self.data.qpos[info["spin_qpos_adr"]])
         self._initial_target_xyz = self._initial_object_xyz[self.preset.target_object].copy()
         self._lifted_max_z_m = float(self._initial_target_xyz[2])
         self._had_finger_contact = False
@@ -427,6 +447,14 @@ class DobotXTrainerMuJoCoSimulator:
         return self._run(_step)
 
     def _record_private_physics_events(self) -> None:
+        for info in self._thread_caps.values():
+            if not info["unscrewed"]:
+                spin_rad = float(self.data.qpos[info["spin_qpos_adr"]])
+                if math.isfinite(spin_rad):
+                    info["max_spin_rad"] = max(float(info["max_spin_rad"]), spin_rad)
+                    if spin_rad >= float(info["threshold_rad"]):
+                        self.data.eq_active[info["weld_eq_id"]] = 0
+                        info["unscrewed"] = True
         for name in self._object_names:
             obj_pos = np.asarray(self.data.body(name).xpos, dtype=np.float64)
             if np.isfinite(obj_pos).all():
@@ -527,6 +555,25 @@ class DobotXTrainerMuJoCoSimulator:
         """Private ground-truth helper for external tests and final evaluator (never model-visible)."""
         return self.object_world_pose(self.preset.target_object)
 
+    def thread_status(self) -> dict[str, dict[str, Any]]:
+        """Private ground-truth helper returning threaded cap spin/disengagement state."""
+
+        def _read():
+            out: dict[str, dict[str, Any]] = {}
+            for cname, info in self._thread_caps.items():
+                out[cname] = {
+                    "spin_rad": round(float(self.data.qpos[info["spin_qpos_adr"]]), 5),
+                    "spin_deg": round(math.degrees(float(self.data.qpos[info["spin_qpos_adr"]])), 2),
+                    "slide_m": round(float(self.data.qpos[info["slide_qpos_adr"]]), 5),
+                    "max_spin_rad": round(float(info["max_spin_rad"]), 5),
+                    "threshold_rad": float(info["threshold_rad"]),
+                    "unscrewed": bool(info["unscrewed"]),
+                    "weld_active": bool(self.data.eq_active[info["weld_eq_id"]]),
+                }
+            return out
+
+        return self._run(_read)
+
     def _effective_goals(self) -> tuple[dict[str, Any], ...]:
         if self.preset.goals:
             return self.preset.goals
@@ -563,6 +610,81 @@ class DobotXTrainerMuJoCoSimulator:
         arms_satisfied = set(required_arms) <= set(contacted)
 
         gtype = str(goal.get("type", "zone"))
+        if gtype == "unscrew_cap":
+            bottle_name = str(goal["bottle_object"])
+            bottle_pos = np.asarray(self.data.body(bottle_name).xpos, dtype=np.float64)
+            bottle_xmat = np.asarray(self.data.body(bottle_name).xmat, dtype=np.float64).reshape(3, 3)
+            bottle_up_z = float(bottle_xmat[2, 2])
+            bottle_vel = np.asarray(self.data.joint(f"{bottle_name}_free").qvel[:3], dtype=np.float64)
+            bottle_speed = float(np.linalg.norm(bottle_vel))
+            bottle_upright = bottle_up_z >= 0.92 and 0.050 <= float(bottle_pos[2]) <= 0.088 and bottle_speed < 0.08
+
+            thread_info = self._thread_caps.get(obj_name, {})
+            cap_unscrewed = bool(thread_info.get("unscrewed", False))
+            max_spin_rad = float(thread_info.get("max_spin_rad", 0.0))
+            threshold_rad = float(goal.get("unscrew_threshold_rad", thread_info.get("threshold_rad", 2.95)))
+
+            zx, zy = goal["zone_center_xy"]
+            hx, hy = goal["zone_half_size_xy"]
+            obj_hh = float(goal.get("object_half_height_m", 0.013))
+            dx = abs(float(obj_pos[0]) - float(zx))
+            dy = abs(float(obj_pos[1]) - float(zy))
+            dist_xy = float(math.hypot(dx, dy))
+            in_target_zone = dx <= float(hx) and dy <= float(hy)
+            resting_on_table = 0.005 <= float(obj_pos[2]) <= (obj_hh + 0.025)
+            settled = speed_mps < 0.08
+            cap_detached = float(math.hypot(float(obj_pos[0] - bottle_pos[0]), float(obj_pos[1] - bottle_pos[1]))) >= 0.075
+
+            bottle_arms = sorted(self._object_contacted_arms.get(bottle_name, set()))
+            bimanual_contact = bool(
+                len(bottle_arms) >= 1 and len(contacted) >= 1 and len(set(bottle_arms) | set(contacted)) >= 2
+            )
+            lifted_off = lifted_max_z >= float(init_xyz[2]) + 0.015
+            success = bool(
+                cap_unscrewed
+                and cap_detached
+                and in_target_zone
+                and resting_on_table
+                and settled
+                and bottle_upright
+                and released
+                and lifted_off
+                and bimanual_contact
+            )
+            return {
+                "type": "unscrew_cap",
+                "object": obj_name,
+                "bottle_object": bottle_name,
+                "success": success,
+                "cap_unscrewed": cap_unscrewed,
+                "cap_detached": cap_detached,
+                "max_thread_spin_rad": round(max_spin_rad, 5),
+                "max_thread_spin_deg": round(math.degrees(max_spin_rad), 2),
+                "unscrew_threshold_rad": threshold_rad,
+                "bottle_upright": bottle_upright,
+                "bottle_up_z": round(bottle_up_z, 5),
+                "bottle_final_xyz": np.round(bottle_pos, 5).tolist(),
+                "bottle_contacted_arms": bottle_arms,
+                "bimanual_contact": bimanual_contact,
+                "object_final_xyz": np.round(obj_pos, 5).tolist(),
+                "object_initial_xyz": np.round(init_xyz, 5).tolist(),
+                "target_zone_center_xy": [float(zx), float(zy)],
+                "target_zone_half_size_xy": [float(hx), float(hy)],
+                "distance_to_target_xy_m": round(dist_xy, 5),
+                "in_target_zone": bool(in_target_zone),
+                "resting_on_table": bool(resting_on_table),
+                "settled": bool(settled),
+                "object_speed_mps": round(speed_mps, 5),
+                "released": bool(released),
+                "min_arm_distance_m": round(min_arm_dist, 5),
+                "lifted": bool(lifted_off),
+                "lifted_max_z_m": round(lifted_max_z, 5),
+                "had_finger_contact": bool(had_contact),
+                "contacted_arms": contacted,
+                "required_arms": list(required_arms),
+                "required_arms_satisfied": bool(bimanual_contact),
+            }
+
         if gtype == "stack":
             base_name = str(goal["base_object"])
             base_pos = np.asarray(self.data.body(base_name).xpos, dtype=np.float64)

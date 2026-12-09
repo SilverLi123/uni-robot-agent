@@ -68,6 +68,21 @@ DEFAULT_RIGHT_HOME = (1.21559, -0.19024, 1.55216, 0.20887, -1.57088, -1.92593)
 RESET_LEFT_HOME = (-1.57, 0.0, -1.57, 0.0, 1.57, 1.57)
 RESET_RIGHT_HOME = (1.57, 0.0, 1.57, 0.0, -1.57, -1.57)
 
+# Physical wrist cable-protection soft limit around XTRAINER_RESET_POSE:
+# External RealSense D405 USB-C and Feetech gripper servo cables routed over Link5/Link6
+# restrict safe wrist rotation to +/-110 deg (+/-1.92 rad) from reset neutral.
+WRIST_J6_CABLE_MAX_OFFSET_RAD = 1.92
+XTRAINER_ARM_JOINT_LIMITS: dict[str, tuple[tuple[float, float], ...]] = {
+    "left": (
+        *NOVA2_JOINT_LIMITS[:5],
+        (round(RESET_LEFT_HOME[5] - WRIST_J6_CABLE_MAX_OFFSET_RAD, 4), round(RESET_LEFT_HOME[5] + WRIST_J6_CABLE_MAX_OFFSET_RAD, 4)),
+    ),
+    "right": (
+        *NOVA2_JOINT_LIMITS[:5],
+        (round(RESET_RIGHT_HOME[5] - WRIST_J6_CABLE_MAX_OFFSET_RAD, 4), round(RESET_RIGHT_HOME[5] + WRIST_J6_CABLE_MAX_OFFSET_RAD, 4)),
+    ),
+}
+
 DEFAULT_STATIC_COLLIDERS: tuple[dict[str, Any], ...] = (
     {"name": "gantry_crossbar", "pos": [-0.46, 0.0, 1.085], "half_size": [0.02, 0.66, 0.02]},
     {"name": "gantry_post_left", "pos": [-0.46, 0.68, 0.59], "half_size": [0.02, 0.02, 0.60]},
@@ -357,6 +372,72 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
             },
         ),
     ),
+    "unscrew_bottle_cap": TaskPresetSpec(
+        name="unscrew_bottle_cap",
+        target_object="bottle_cap",
+        distractor_objects=("water_bottle",),
+        target_zone_center_xy=(0.04, -0.17),
+        target_zone_half_size_xy=(0.065, 0.065),
+        object_half_height_m=0.013,
+        default_instruction=(
+            "Unscrew the orange cap from the water bottle using both arms: first locate the water "
+            "bottle, orange screw cap, and green target square. Approach the lower bottle cylinder "
+            "from the front-left (+X/+Y) diagonal angled slightly downward (~25 deg below horizontal, "
+            "e.g. roll~2.01, pitch~0.0, yaw~-0.79 rad, so the left arm stays elbow-up and clear of "
+            "the workbench) and close the left gripper to hold the bottle firmly against torque. "
+            "Then grasp the orange screw cap from above (top-down) with the right arm. Because "
+            "external wrist camera/gripper cables restrict J6 to +/-110 deg around reset neutral, "
+            "unscrew the cap using at least two re-grasp turns (twist counter-clockwise ~85-95 deg "
+            "while rising ~7 mm along the threads, release the cap, unwind the right wrist back "
+            "clockwise to neutral, re-grasp the cap, and twist counter-clockwise another ~90-95 deg "
+            "while rising ~7 mm) until total cap rotation exceeds 169 deg and threads disengage. "
+            "Lift the cap cleanly off the bottle neck and place it inside the green target square "
+            "on the right side of the table, then release both the cap and the bottle (keeping the "
+            "bottle upright) and withdraw both arms."
+        ),
+        objects=(
+            {
+                "name": "water_bottle",
+                "kind": "water_bottle",
+                "shape": "cylinder",
+                "pos": [0.04, 0.00, 0.065],
+                "size": [0.032, 0.065],
+                "rgba": [0.18, 0.58, 0.92, 1.0],
+                "mass": 0.42,
+            },
+            {
+                "name": "bottle_cap",
+                "kind": "bottle_cap",
+                "attached_to": "water_bottle",
+                "shape": "cylinder",
+                "pos": [0.04, 0.00, 0.162],
+                "size": [0.022, 0.013],
+                "rgba": [0.95, 0.36, 0.10, 1.0],
+                "mass": 0.045,
+                "thread_pitch_m_per_rad": 0.0045,
+                "unscrew_threshold_rad": 2.95,
+            },
+        ),
+        zones=(
+            {
+                "name": "green_target_zone",
+                "pos": [0.04, -0.17, 0.001],
+                "size": [0.065, 0.065, 0.001],
+                "rgba": [0.14, 0.72, 0.28, 1.0],
+            },
+        ),
+        goals=(
+            {
+                "type": "unscrew_cap",
+                "object": "bottle_cap",
+                "bottle_object": "water_bottle",
+                "zone_center_xy": (0.04, -0.17),
+                "zone_half_size_xy": (0.065, 0.065),
+                "object_half_height_m": 0.013,
+                "unscrew_threshold_rad": 2.95,
+            },
+        ),
+    ),
 }
 
 
@@ -401,6 +482,8 @@ def _add_nova2_arm_subtree(
     wrist_camera_optical_in_link6: np.ndarray | None = None,
 ) -> dict[str, str]:
     """Build a single Dobot Nova 2 arm + CAD slave parallel-jaw gripper on parent_frame."""
+    arm_key = "left" if prefix.startswith("left") else "right"
+    arm_limits = XTRAINER_ARM_JOINT_LIMITS[arm_key]
     # Exact ROS2 V4 / nova2.xml link tree, with base_link flush (z=0) on mounting plate.
     links_spec = [
         {
@@ -418,7 +501,7 @@ def _add_nova2_arm_subtree(
             "pos": [0.0, 0.0, 0.2234],
             "quat": None,
             "joint": f"{prefix}j1",
-            "range": list(NOVA2_JOINT_LIMITS[0]),
+            "range": list(arm_limits[0]),
             "armature": 0.12,
             "damping": 8.0,
             "mesh": mesh_names["Link1"],
@@ -431,7 +514,7 @@ def _add_nova2_arm_subtree(
             "pos": [0.0, 0.0, 0.0],
             "quat": [0.49999816, 0.5, 0.5, -0.50000184],
             "joint": f"{prefix}j2",
-            "range": list(NOVA2_JOINT_LIMITS[1]),
+            "range": list(arm_limits[1]),
             "armature": 0.12,
             "damping": 8.0,
             "mesh": mesh_names["Link2"],
@@ -444,7 +527,7 @@ def _add_nova2_arm_subtree(
             "pos": [-0.28, 0.0, 0.0],
             "quat": None,
             "joint": f"{prefix}j3",
-            "range": list(NOVA2_JOINT_LIMITS[2]),
+            "range": list(arm_limits[2]),
             "armature": 0.10,
             "damping": 6.0,
             "mesh": mesh_names["Link3"],
@@ -457,7 +540,7 @@ def _add_nova2_arm_subtree(
             "pos": [-0.22501, 0.0, 0.1175],
             "quat": [0.70710548, 0.0, 0.0, -0.70710808],
             "joint": f"{prefix}j4",
-            "range": list(NOVA2_JOINT_LIMITS[3]),
+            "range": list(arm_limits[3]),
             "armature": 0.06,
             "damping": 4.0,
             "mesh": mesh_names["Link4"],
@@ -470,7 +553,7 @@ def _add_nova2_arm_subtree(
             "pos": [0.0, -0.12, 0.0],
             "quat": [0.70710548, 0.70710808, 0.0, 0.0],
             "joint": f"{prefix}j5",
-            "range": list(NOVA2_JOINT_LIMITS[4]),
+            "range": list(arm_limits[4]),
             "armature": 0.06,
             "damping": 4.0,
             "mesh": mesh_names["Link5"],
@@ -483,7 +566,7 @@ def _add_nova2_arm_subtree(
             "pos": [0.0, 0.088004, 0.0],
             "quat": [0.70710548, -0.70710808, 0.0, 0.0],
             "joint": f"{prefix}j6",
-            "range": list(NOVA2_JOINT_LIMITS[5]),
+            "range": list(arm_limits[5]),
             "armature": 0.05,
             "damping": 3.0,
             "mesh": mesh_names["Link6"],
@@ -842,7 +925,15 @@ def _resolve_object_positions(
 
     rng = np.random.default_rng(scene_seed)
     placed: list[list[float]] = []
+    placed_by_name: dict[str, list[float]] = {}
     for obj, base_pos in zip(preset.objects, base_positions, strict=True):
+        attached_to = obj.get("attached_to")
+        if attached_to and str(attached_to) in placed_by_name:
+            parent_pos = placed_by_name[str(attached_to)]
+            chosen = [parent_pos[0], parent_pos[1], base_pos[2]]
+            placed.append(chosen)
+            placed_by_name[str(obj["name"])] = chosen
+            continue
         # Compute object footprint radius for clearance checks.
         size = obj["size"]
         obj_r = float(size[0]) if obj.get("shape", "box") == "cylinder" else float(max(size[0], size[1]))
@@ -880,6 +971,7 @@ def _resolve_object_positions(
                 chosen = [round(cand_x, 5), round(cand_y, 5), base_pos[2]]
                 break
         placed.append(chosen)
+        placed_by_name[str(obj["name"])] = chosen
     return placed
 
 
@@ -1184,9 +1276,227 @@ def build_xtrainer_spec(
             scene_seed=scene_seed,
             randomize_xy_m=randomize_xy_m,
         )
+        obj_pos_by_name = {
+            str(obj["name"]): pos for obj, pos in zip(preset.objects, resolved_positions, strict=True)
+        }
+        thread_couplings: list[tuple[str, str, float]] = []
         for obj, pos in zip(preset.objects, resolved_positions, strict=True):
-            body = spec.worldbody.add_body(name=obj["name"], pos=pos)
-            body.add_freejoint(name=f"{obj['name']}_free")
+            kind = str(obj.get("kind", "")).lower()
+            name = str(obj["name"])
+            body = spec.worldbody.add_body(name=name, pos=pos)
+            body.add_freejoint(name=f"{name}_free")
+
+            if kind == "water_bottle":
+                radius, half_h = float(obj["size"][0]), float(obj["size"][1])
+                # Main collision cylinder (group=3) so translucent + labeled visual shell renders cleanly.
+                body.add_geom(
+                    name=f"{name}_geom",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[0.0, 0.0, 0.0],
+                    size=[radius, half_h],
+                    rgba=[0.18, 0.58, 0.92, 0.0],
+                    mass=float(obj["mass"]) * 0.90,
+                    contype=1,
+                    conaffinity=1,
+                    group=3,
+                    condim=4,
+                    friction=[1.4, 0.008, 0.0002],
+                    solref=[0.005, 1.0],
+                    solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+                )
+                # Non-interpenetrating neck collision (top at z_local=+0.081, 3 mm below seated cap bottom).
+                body.add_geom(
+                    name=f"{name}_neck_col",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[0.0, 0.0, half_h + 0.008],
+                    size=[0.017, 0.008],
+                    rgba=[0.7, 0.85, 0.95, 0.0],
+                    mass=float(obj["mass"]) * 0.10,
+                    contype=1,
+                    conaffinity=1,
+                    group=3,
+                    condim=4,
+                    friction=[0.9, 0.006, 0.0002],
+                )
+                # Rich visual bottle body (group=2): weighted base, water fill, translucent shell, label & stripes, shoulder & threaded neck.
+                body.add_geom(
+                    name=f"{name}_base_vis",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[0.0, 0.0, -half_h + 0.003],
+                    size=[radius + 0.0003, 0.003],
+                    rgba=[0.20, 0.26, 0.33, 1.0],
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                    mass=0.0,
+                )
+                body.add_geom(
+                    name=f"{name}_water_vis",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[0.0, 0.0, -0.010],
+                    size=[radius - 0.003, half_h - 0.015],
+                    rgba=[0.16, 0.58, 0.95, 0.78],
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                    mass=0.0,
+                )
+                body.add_geom(
+                    name=f"{name}_shell_vis",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[0.0, 0.0, 0.0],
+                    size=[radius, half_h],
+                    rgba=[0.78, 0.92, 0.99, 0.42],
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                    mass=0.0,
+                )
+                body.add_geom(
+                    name=f"{name}_label_vis",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[0.0, 0.0, 0.002],
+                    size=[radius + 0.0004, 0.023],
+                    rgba=[0.94, 0.97, 0.99, 0.96],
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                    mass=0.0,
+                )
+                # Orientation stripes on the label so bottle rotation/stability is visually obvious.
+                for s_idx, sx in enumerate((radius + 0.0002, -(radius + 0.0002))):
+                    body.add_geom(
+                        name=f"{name}_stripe_{s_idx}_vis",
+                        type=mujoco.mjtGeom.mjGEOM_BOX,
+                        pos=[sx, 0.0, 0.002],
+                        size=[0.0012, 0.0045, 0.021],
+                        rgba=[0.07, 0.30, 0.64, 1.0],
+                        contype=0,
+                        conaffinity=0,
+                        group=2,
+                        mass=0.0,
+                    )
+                # Tapered shoulder + neck + visible thread ridges.
+                for idx_r, (z_off, rad_r, hh_r, rgba_r) in enumerate(
+                    (
+                        (half_h + 0.0045, 0.028, 0.0045, [0.76, 0.90, 0.98, 0.56]),
+                        (half_h + 0.011, 0.023, 0.0035, [0.78, 0.92, 0.99, 0.64]),
+                        (half_h + 0.021, 0.0175, 0.009, [0.84, 0.94, 1.0, 0.78]),
+                        (half_h + 0.0175, 0.0192, 0.0011, [0.54, 0.72, 0.86, 0.95]),
+                        (half_h + 0.0215, 0.0192, 0.0011, [0.54, 0.72, 0.86, 0.95]),
+                        (half_h + 0.0255, 0.0192, 0.0011, [0.54, 0.72, 0.86, 0.95]),
+                    )
+                ):
+                    body.add_geom(
+                        name=f"{name}_neck_vis_{idx_r}",
+                        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                        pos=[0.0, 0.0, z_off],
+                        size=[rad_r, hh_r],
+                        rgba=rgba_r,
+                        contype=0,
+                        conaffinity=0,
+                        group=2,
+                        mass=0.0,
+                    )
+
+                # Helical screw-thread anchor child body (drives seated bottle_cap via slide + hinge + weld).
+                cap_entry = next(
+                    (o for o in preset.objects if str(o.get("attached_to", "")) == name),
+                    None,
+                )
+                if cap_entry is not None:
+                    cap_name = str(cap_entry["name"])
+                    cap_pos = obj_pos_by_name[cap_name]
+                    rel_z = float(cap_pos[2]) - float(pos[2])
+                    anchor = body.add_body(
+                        name=f"{name}_thread_anchor",
+                        pos=[0.0, 0.0, rel_z],
+                    )
+                    anchor.mass = 0.02
+                    anchor.inertia = [1e-5, 1e-5, 1e-5]
+                    anchor.add_joint(
+                        name=f"{cap_name}_thread_slide",
+                        type=mujoco.mjtJoint.mjJNT_SLIDE,
+                        axis=[0.0, 0.0, 1.0],
+                        range=[0.0, 0.026],
+                        armature=0.005,
+                        damping=0.05,
+                    )
+                    anchor.add_joint(
+                        name=f"{cap_name}_thread_spin",
+                        type=mujoco.mjtJoint.mjJNT_HINGE,
+                        axis=[0.0, 0.0, 1.0],
+                        range=[-0.12, 4.80],
+                        armature=0.002,
+                        damping=0.06,
+                        frictionloss=0.055,
+                    )
+                    thread_couplings.append(
+                        (
+                            name,
+                            cap_name,
+                            float(cap_entry.get("thread_pitch_m_per_rad", 0.0045)),
+                        )
+                    )
+                continue
+
+            if kind == "bottle_cap":
+                radius, half_h = float(obj["size"][0]), float(obj["size"][1])
+                body.add_geom(
+                    name=f"{name}_geom",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[0.0, 0.0, 0.0],
+                    size=[radius, half_h],
+                    rgba=obj["rgba"],
+                    mass=obj["mass"],
+                    contype=1,
+                    conaffinity=1,
+                    group=2,
+                    condim=4,
+                    friction=[1.6, 0.025, 0.001],
+                    solref=[0.005, 1.0],
+                    solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+                )
+                # High-contrast top indicator bar + yellow pointer dot + knurled ribs to make cap rotation crystal clear.
+                body.add_geom(
+                    name=f"{name}_top_bar_vis",
+                    type=mujoco.mjtGeom.mjGEOM_BOX,
+                    pos=[0.0, 0.0, half_h + 0.0007],
+                    size=[radius * 0.78, 0.0032, 0.0007],
+                    rgba=[0.98, 0.98, 0.99, 1.0],
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                    mass=0.0,
+                )
+                body.add_geom(
+                    name=f"{name}_top_dot_vis",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[radius * 0.58, 0.0, half_h + 0.0011],
+                    size=[0.0036, 0.0007],
+                    rgba=[1.0, 0.92, 0.14, 1.0],
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                    mass=0.0,
+                )
+                for rib_i in range(6):
+                    ang = rib_i * (math.pi / 3.0)
+                    rx = (radius + 0.0004) * math.cos(ang)
+                    ry = (radius + 0.0004) * math.sin(ang)
+                    body.add_geom(
+                        name=f"{name}_rib_{rib_i}_vis",
+                        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                        pos=[rx, ry, 0.0],
+                        size=[0.0014, half_h * 0.88],
+                        rgba=[0.78, 0.24, 0.05, 1.0],
+                        contype=0,
+                        conaffinity=0,
+                        group=2,
+                        mass=0.0,
+                    )
+                continue
+
             shape = str(obj.get("shape", "box")).lower()
             geom_type = (
                 mujoco.mjtGeom.mjGEOM_CYLINDER
@@ -1194,7 +1504,7 @@ def build_xtrainer_spec(
                 else mujoco.mjtGeom.mjGEOM_BOX
             )
             body.add_geom(
-                name=f"{obj['name']}_geom",
+                name=f"{name}_geom",
                 type=geom_type,
                 pos=[0.0, 0.0, 0.0],
                 size=obj["size"],
@@ -1207,6 +1517,28 @@ def build_xtrainer_spec(
                 solref=[0.005, 1.0],
                 solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
             )
+
+        for bottle_name, cap_name, pitch in thread_couplings:
+            eq_helix = spec.add_equality(
+                name=f"{cap_name}_thread_helix",
+                type=mujoco.mjtEq.mjEQ_JOINT,
+                name1=f"{cap_name}_thread_slide",
+                name2=f"{cap_name}_thread_spin",
+                solref=[0.008, 1.0],
+                solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+            )
+            eq_helix.data[0] = 0.0
+            eq_helix.data[1] = pitch
+            eq_weld = spec.add_equality(
+                name=f"{cap_name}_thread_weld",
+                type=mujoco.mjtEq.mjEQ_WELD,
+                objtype=mujoco.mjtObj.mjOBJ_BODY,
+                name1=f"{bottle_name}_thread_anchor",
+                name2=cap_name,
+                solref=[0.008, 1.0],
+                solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+            )
+            eq_weld.data[:11] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
     return spec
 

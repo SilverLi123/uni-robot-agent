@@ -182,14 +182,14 @@ def build_mujoco_xtrainer_devices(
     sim: DobotXTrainerMuJoCoSimulator | None = None,
     *,
     task_preset: str = "pick_place_red_cube",
-    control_frequency_hz: float = 25.0,
-    init_pose: Literal["home", "reset"] = "home",
-    rgb_only: bool = False,
+    control_frequency_hz: float = 33.0,
+    init_pose: Literal["home", "reset"] = "reset",
+    rgb_only: bool = True,
 ) -> dict[str, Any]:
     """Build bottom-layer X-Trainer arm/gripper/camera objects backed by MuJoCo physics.
 
-    Pass ``rgb_only=True, init_pose='reset', control_frequency_hz=33.0`` for exact interface
-    parity with ``X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/``.
+    Defaults match ``X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/`` directly (RGB-only cameras,
+    ``33.0 Hz``, and ``XTRAINER_RESET_POSE``). Pass ``rgb_only=False`` only for simulated RGB-D ablations.
     """
     owns_sim = sim is None
     resolved_sim = sim or DobotXTrainerMuJoCoSimulator(

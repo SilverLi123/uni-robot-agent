@@ -306,13 +306,8 @@ def main() -> None:
     parser.add_argument(
         "--init-pose",
         choices=("home", "reset"),
-        default="home",
-        help="MuJoCo initial arm posture when --mujoco is set",
-    )
-    parser.add_argument(
-        "--real-driver-parity",
-        action="store_true",
-        help="When --mujoco is set, use RGB-only cameras, 33.0 Hz, and XTRAINER_RESET_POSE matching X-Trainer-Pi05-Lerobot",
+        default="reset",
+        help="MuJoCo initial arm posture when --mujoco is set (default: 'reset' matching XTRAINER_RESET_POSE)",
     )
     parser.add_argument("--calibration", type=Path, default=None, help="Path to JSON calibration manifest (direct mode)")
     parser.add_argument(
@@ -320,7 +315,12 @@ def main() -> None:
         action="store_true",
         help="Allow enabling physical hardware Direct control with physically_verified=False calibration",
     )
-    parser.add_argument("--no-depth", action="store_true", help="Disable depth frames in direct mode")
+    parser.add_argument(
+        "--depth",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable depth frames in direct mode when supported by cameras (disabled by default to match real RGB-only cameras)",
+    )
     parser.add_argument("--no-calibration", action="store_true", help="Disable camera intrinsics/extrinsics in direct mode")
     parser.add_argument("--left-robot-ip", default="192.168.5.1")
     parser.add_argument("--right-robot-ip", default="192.168.5.2")
@@ -349,13 +349,11 @@ def main() -> None:
     elif args.mujoco:
         from ..sim.devices import build_mujoco_xtrainer_devices
 
-        mj_hz = 33.0 if args.real_driver_parity else min(float(args.control_hz), 33.0)
-        mj_init = "reset" if args.real_driver_parity else args.init_pose
         devices = build_mujoco_xtrainer_devices(
             task_preset=args.task_preset,
-            control_frequency_hz=mj_hz,
-            init_pose=mj_init,
-            rgb_only=bool(args.real_driver_parity or args.no_depth),
+            control_frequency_hz=min(float(args.control_hz), 33.0),
+            init_pose=args.init_pose,
+            rgb_only=not bool(args.depth),
         )
         physical = False
         pace = False
@@ -391,7 +389,7 @@ def main() -> None:
             execute=args.execute,
             physical_hardware=physical,
             allow_unverified_calibration=args.allow_unverified_calibration,
-            depth_enabled=not args.no_depth,
+            depth_enabled=bool(args.depth),
             calibration_enabled=not args.no_calibration,
             control_frequency_hz=args.control_hz,
             max_episode_steps=args.max_episode_steps,

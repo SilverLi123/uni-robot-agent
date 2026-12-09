@@ -7,12 +7,12 @@ from typing import Any
 import mujoco
 import numpy as np
 
-from .scene import IMAGE_HEIGHT, IMAGE_WIDTH, NOVA2_JOINT_LIMITS
+from .scene import IMAGE_HEIGHT, IMAGE_WIDTH, XTRAINER_ARM_JOINT_LIMITS
 
 ARMS = ("left", "right")
 JOINTS_PER_ARM = tuple(f"j{i}" for i in range(1, 7))
 FORBIDDEN_COLLISION_PENETRATION_M = 0.0025
-_JOINT_LIMITS = np.asarray(NOVA2_JOINT_LIMITS, dtype=np.float64)
+_ARM_JOINT_LIMITS = {arm: np.asarray(XTRAINER_ARM_JOINT_LIMITS[arm], dtype=np.float64) for arm in ARMS}
 
 
 def quat_wxyz_from_xmat(xmat: np.ndarray) -> list[float]:
@@ -153,6 +153,7 @@ class XTrainerKinematics:
         q = q0.copy()
 
         cols = self._dof_adr[arm]
+        limits = _ARM_JOINT_LIMITS[arm]
         site_id = self._site_id[arm]
         jacp = np.zeros((3, self.model.nv), dtype=np.float64)
         jacr = np.zeros((3, self.model.nv), dtype=np.float64)
@@ -177,7 +178,7 @@ class XTrainerKinematics:
             j_mat = np.vstack([jacp[:, cols], jacr[:, cols]])
             dq = j_mat.T @ np.linalg.solve(j_mat @ j_mat.T + (0.05 ** 2) * np.eye(6), err)
             dq = np.clip(dq, -0.15, 0.15)
-            q_next = np.clip(q + dq, _JOINT_LIMITS[:, 0], _JOINT_LIMITS[:, 1])
+            q_next = np.clip(q + dq, limits[:, 0], limits[:, 1])
             return {
                 "accepted": True,
                 "joints": q_next,
@@ -218,7 +219,7 @@ class XTrainerKinematics:
             max_step = float(np.max(np.abs(dq)))
             if max_step > 0.25:
                 dq = dq * (0.25 / max_step)
-            q = np.clip(q + dq, _JOINT_LIMITS[:, 0], _JOINT_LIMITS[:, 1])
+            q = np.clip(q + dq, limits[:, 0], limits[:, 1])
 
         self._set_arm_qpos(self.scratch, arm, q)
         mujoco.mj_kinematics(self.model, self.scratch)

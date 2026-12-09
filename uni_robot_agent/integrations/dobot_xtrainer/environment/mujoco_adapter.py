@@ -32,11 +32,11 @@ from uni_robot_agent.services.environment.snapshots import CameraFrame, Captured
 
 from .calibration import XTrainerCalibrationManifest
 from ..sim.kinematics import ARMS, JOINTS_PER_ARM, orientation_distance_rad
-from ..sim.scene import GRIPPER_MAX_OPENING_M, NOMINAL_TCP_OFFSET_M, NOVA2_JOINT_LIMITS
+from ..sim.scene import GRIPPER_MAX_OPENING_M, NOMINAL_TCP_OFFSET_M, XTRAINER_ARM_JOINT_LIMITS
 from ..sim.simulator import CAMERA_NAMES, CameraPerturbationConfig, DobotXTrainerMuJoCoSimulator
 
 _LOGGER = logging.getLogger(__name__)
-_LIMITS = np.asarray(NOVA2_JOINT_LIMITS, dtype=np.float64)
+_ARM_LIMITS = {arm: np.asarray(XTRAINER_ARM_JOINT_LIMITS[arm], dtype=np.float64) for arm in ARMS}
 
 
 def _grasp_site_description(arm: str) -> str:
@@ -72,9 +72,9 @@ class DobotXTrainerMuJoCoAdapter:
         robot_id: str = "xtrainer-mujoco-01",
         task_preset: str = "pick_place_red_cube",
         execute: bool = True,
-        depth_enabled: bool = True,
+        depth_enabled: bool = False,
         calibration_enabled: bool = True,
-        control_frequency_hz: float = 25.0,
+        control_frequency_hz: float = 33.0,
         max_episode_steps: int = 400,
         max_joint_delta_rad: float = 0.55,
         fault_on_step: int | None = None,
@@ -83,7 +83,7 @@ class DobotXTrainerMuJoCoAdapter:
         camera_perturbation: CameraPerturbationConfig | None = None,
         calibration: XTrainerCalibrationManifest | Path | str | None = None,
         use_default_handeye_calibration: bool = True,
-        init_pose: Literal["home", "reset"] = "home",
+        init_pose: Literal["home", "reset"] = "reset",
     ) -> None:
         if depth_enabled and not calibration_enabled:
             raise ValueError("Disabling camera calibration requires depth_enabled=False")
@@ -181,6 +181,10 @@ class DobotXTrainerMuJoCoAdapter:
                 "goal_region_search": True,
                 "scene_geometry": True,
                 "workspace_bounds": [[-0.35, -0.45, -0.02], [0.35, 0.45, 0.65]],
+                "wrist_j6_cable_limits_rad": {
+                    arm: [float(XTRAINER_ARM_JOINT_LIMITS[arm][5][0]), float(XTRAINER_ARM_JOINT_LIMITS[arm][5][1])]
+                    for arm in ARMS
+                },
                 "gripper_opening_models": {arm: _opening_model() for arm in ARMS},
             },
         )
@@ -227,7 +231,13 @@ class DobotXTrainerMuJoCoAdapter:
         vals = np.asarray(joints, dtype=np.float64)
         if vals.shape != (6,) or not np.isfinite(vals).all():
             raise RequestRejected(f"Expected 6 finite joints for {arm}")
-        if np.any(vals < _LIMITS[:, 0] - 1e-5) or np.any(vals > _LIMITS[:, 1] + 1e-5):
+        limits = _ARM_LIMITS[arm]
+        if vals[5] < limits[5, 0] - 1e-5 or vals[5] > limits[5, 1] + 1e-5:
+            raise RequestRejected(
+                f"{arm} wrist j6 target {vals[5]:.3f} rad exceeds cable-safe limit "
+                f"[{limits[5, 0]:.2f}, {limits[5, 1]:.2f}] rad (+/-110 deg around reset)"
+            )
+        if np.any(vals < limits[:, 0] - 1e-5) or np.any(vals > limits[:, 1] + 1e-5):
             raise RequestRejected(f"{arm} joint target exceeds Nova 2 joint limits")
         if check_delta and np.max(np.abs(vals - cur_joints)) > self.max_joint_delta_rad + 1e-9:
             raise RequestRejected(f"{arm} joint jump exceeds {self.max_joint_delta_rad:.2f} rad per step")

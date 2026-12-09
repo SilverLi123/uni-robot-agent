@@ -64,6 +64,7 @@ class XTrainerDirectSafetyConfig:
     max_gripper_delta: float = 0.5
     joint_tracking_tolerance_rad: float = 0.25
     gripper_update_threshold: float = 0.0
+    wrist_j6_max_offset_from_reset_rad: float = 1.92
     workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
 
     def __post_init__(self) -> None:
@@ -73,6 +74,7 @@ class XTrainerDirectSafetyConfig:
             "max_step_rot_rad",
             "max_gripper_delta",
             "joint_tracking_tolerance_rad",
+            "wrist_j6_max_offset_from_reset_rad",
         ):
             val = float(getattr(self, name))
             if not math.isfinite(val) or val <= 0.0:
@@ -471,6 +473,14 @@ class DobotXTrainerDirectAdapter:
         vals = np.asarray(joints, dtype=np.float64)
         if vals.shape != (6,) or not np.isfinite(vals).all():
             raise RequestRejected(f"Expected 6 finite joints for {arm}")
+        reset_j6 = 1.57 if arm == "left" else -1.57
+        j6_lo = max(float(_LIMITS[5, 0]), reset_j6 - float(self.safety.wrist_j6_max_offset_from_reset_rad))
+        j6_hi = min(float(_LIMITS[5, 1]), reset_j6 + float(self.safety.wrist_j6_max_offset_from_reset_rad))
+        if vals[5] < j6_lo - 1e-5 or vals[5] > j6_hi + 1e-5:
+            raise RequestRejected(
+                f"{arm} wrist j6 target {vals[5]:.3f} rad exceeds cable-safe limit "
+                f"[{j6_lo:.2f}, {j6_hi:.2f}] rad (+/-{math.degrees(self.safety.wrist_j6_max_offset_from_reset_rad):.0f} deg around reset)"
+            )
         if np.any(vals < _LIMITS[:, 0] - 1e-5) or np.any(vals > _LIMITS[:, 1] + 1e-5):
             raise RequestRejected(f"{arm} joint target exceeds Nova 2 joint limits")
         if check_delta and np.max(np.abs(vals - cur_joints)) > self.safety.max_joint_delta_rad + 1e-9:

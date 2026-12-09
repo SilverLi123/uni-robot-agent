@@ -70,10 +70,10 @@ Available MuJoCo `--task-preset` scenarios (each with an independent physics eva
 - `dual_arm_handover`: Far-left to far-right transfer requiring finger contact by **both** `left` and `right` arms.
 - `stack_red_on_blue`: Stack `red_cube` stably on top of `blue_cube` with XY alignment and vertical stacking verification.
 - `obstacle_pick_place`: Pick the cylindrical `amber_cylinder` and carry it over an `8 cm` tabletop divider barrier (`center_barrier`, enforced by collision preflight) into the target square.
+- `unscrew_bottle_cap`: Bimanual bottle-cap unscrewing with real MuJoCo helical screw-thread coupling (`4.5 mm/rad` pitch, auto-disengaging at `>= 169°`); requires one arm to stabilize the free-standing water bottle while the other unscrews and places the orange cap onto the target square.
 
-For robustness & calibration-tolerance evaluation, `mujoco_server.py` / `start_mujoco_server.sh` also accepts:
-- `--real-driver-parity`: Matches `X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/` constraints directly (calibrated RGB-only `--no-depth`, `33.0 Hz` control frequency, and `XTRAINER_RESET_POSE` initial posture) so Direct strategies using multi-view RGB `locate(method="triangulate")` transfer unchanged to the existing RGB-only hardware driver.
-- `--init-pose {home,reset}`: Choose hovering `home` or `XTRAINER_RESET_POSE` (`reset`).
+By default, `mujoco_server.py`, `start_mujoco_server.sh`, and `server.py --mujoco` match the real `X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/` driver out of the box with no extra flags: calibrated **RGB-only** (`has_depth=False`), **`33.0 Hz`** control frequency, **`XTRAINER_RESET_POSE`** initial posture, and the local lab hand-eye calibration (`xtrainer_handeye_calibration.json` when present). Optional ablation/robustness flags include:
+- `--depth` / `--init-pose home`: Opt into simulated metric depth or the hovering tabletop start posture for ablations.
 - `--randomize-xy-m 0.03 --scene-seed 42`: Deterministic tabletop object XY jitter with obstacle/zone clearance checks.
 - `--cal-pos-noise-m 0.008 --cal-rot-noise-deg 1.5 --depth-noise-m 0.003 --depth-bias-m 0.002 --noise-seed 7`: Injects fixed per-episode camera extrinsic calibration error and per-frame depth noise/bias without modifying ground-truth physics.
 

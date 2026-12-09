@@ -28,9 +28,9 @@ def build_mujoco_service(
     robot_id: str = "xtrainer-mujoco-01",
     task_preset: str = "pick_place_red_cube",
     execute: bool = True,
-    depth_enabled: bool = True,
+    depth_enabled: bool = False,
     calibration_enabled: bool = True,
-    control_frequency_hz: float = 25.0,
+    control_frequency_hz: float = 33.0,
     max_episode_steps: int = 400,
     max_joint_delta_rad: float = 0.55,
     fault_on_step: int | None = None,
@@ -39,7 +39,7 @@ def build_mujoco_service(
     camera_perturbation: CameraPerturbationConfig | None = None,
     calibration: XTrainerCalibrationManifest | Path | str | None = None,
     use_default_handeye_calibration: bool = True,
-    init_pose: Literal["home", "reset"] = "home",
+    init_pose: Literal["home", "reset"] = "reset",
 ) -> EnvironmentService:
     if task_preset not in TASK_PRESETS:
         raise ValueError(f"Unknown task_preset {task_preset!r}; choose from {list(TASK_PRESETS)}")
@@ -95,9 +95,9 @@ def running_mujoco_xtrainer_server(
     robot_id: str = "xtrainer-mujoco-01",
     task_preset: str = "pick_place_red_cube",
     execute: bool = True,
-    depth_enabled: bool = True,
+    depth_enabled: bool = False,
     calibration_enabled: bool = True,
-    control_frequency_hz: float = 25.0,
+    control_frequency_hz: float = 33.0,
     max_episode_steps: int = 400,
     max_joint_delta_rad: float = 0.55,
     fault_on_step: int | None = None,
@@ -106,7 +106,7 @@ def running_mujoco_xtrainer_server(
     camera_perturbation: CameraPerturbationConfig | None = None,
     calibration: XTrainerCalibrationManifest | Path | str | None = None,
     use_default_handeye_calibration: bool = True,
-    init_pose: Literal["home", "reset"] = "home",
+    init_pose: Literal["home", "reset"] = "reset",
     host: str = "127.0.0.1",
     port: int = 0,
 ):
@@ -154,9 +154,14 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (use 0.0.0.0 for Linux/WSL2 remote server)")
     parser.add_argument("--port", type=int, default=18761)
     parser.add_argument("--readonly", action="store_true", help="Expose observations only and refuse physical motion")
-    parser.add_argument("--no-depth", action="store_true", help="Disable metric depth frames")
+    parser.add_argument(
+        "--depth",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable simulated metric depth frames (disabled by default to match real RGB-only cameras)",
+    )
     parser.add_argument("--no-calibration", action="store_true", help="Disable camera intrinsics/extrinsics")
-    parser.add_argument("--control-hz", type=float, default=25.0)
+    parser.add_argument("--control-hz", type=float, default=33.0)
     parser.add_argument("--max-episode-steps", type=int, default=400)
     parser.add_argument("--max-joint-delta", type=float, default=0.55)
     parser.add_argument("--fault-on-step", type=int, default=None, help="Inject one recoverable partial fault on step N")
@@ -206,22 +211,10 @@ def main() -> None:
     parser.add_argument(
         "--init-pose",
         choices=("home", "reset"),
-        default="home",
-        help="Initial arm posture: 'home' (hovering over EVA mat) or 'reset' (XTRAINER_RESET_POSE)",
-    )
-    parser.add_argument(
-        "--real-driver-parity",
-        action="store_true",
-        help=(
-            "Match X-Trainer-Pi05-Lerobot real driver constraints: calibrated RGB-only (--no-depth), "
-            "33.0 Hz control frequency, and XTRAINER_RESET_POSE initial posture"
-        ),
+        default="reset",
+        help="Initial arm posture: 'reset' (default, XTRAINER_RESET_POSE) or 'home' (hovering over EVA mat)",
     )
     args = parser.parse_args()
-
-    depth_enabled = False if args.real_driver_parity else (not args.no_depth)
-    control_hz = 33.0 if args.real_driver_parity else args.control_hz
-    init_pose = "reset" if args.real_driver_parity else args.init_pose
 
     perturbation = CameraPerturbationConfig(
         extrinsic_pos_std_m=args.cal_pos_noise_m,
@@ -237,9 +230,9 @@ def main() -> None:
         robot_id=args.robot_id,
         task_preset=args.task_preset,
         execute=not args.readonly,
-        depth_enabled=depth_enabled,
+        depth_enabled=bool(args.depth),
         calibration_enabled=not args.no_calibration,
-        control_frequency_hz=control_hz,
+        control_frequency_hz=args.control_hz,
         max_episode_steps=args.max_episode_steps,
         max_joint_delta_rad=args.max_joint_delta,
         fault_on_step=args.fault_on_step,
@@ -248,7 +241,7 @@ def main() -> None:
         camera_perturbation=perturbation,
         calibration=args.calibration,
         use_default_handeye_calibration=not args.cad_nominal_cameras,
-        init_pose=init_pose,
+        init_pose=args.init_pose,
     )
     app = create_app(build_router(service), on_close=service.close)
     try:

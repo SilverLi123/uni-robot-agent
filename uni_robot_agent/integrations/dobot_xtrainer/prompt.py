@@ -21,6 +21,7 @@ SIM_SYSTEM_RULES = """{env_header}
 - Dual Dobot Nova 2 arms ('left' mounted at y>0, 'right' mounted at y<0) over a flat tabletop work surface at z = 0.0 m.
 - Each arm's control_pose is the registered center between inner parallel-jaw finger pads (<arm>_grasp_site, {tcp_offset_m:.3f} m from Link6 flange).
 - Local +Z points toward the fingertips (left home top-down orientation [roll=3.1416, pitch=0, yaw=0] / quat_wxyz=[0, 1, 0, 0]; right home top-down orientation [roll=3.1416, pitch=0, yaw=3.1416] / quat_wxyz=[0, 0, 1, 0], keeping both wrist D405 cameras facing inward), and jaws close along +/-X; calibrated pad opening spans [0.0, 0.095] m (normalized [0, 1]).
+- Wrist cable protection: external wrist RealSense D405 USB and gripper servo cables restrict J6 to +/-110 deg (+/-1.92 rad) around XTRAINER_RESET_POSE (left j6 in [-0.35, +3.49] rad, right j6 in [-3.49, +0.35] rad). Never command continuous single-shot wrist rotations past ~90-100 deg; for multi-turn rotations (e.g. unscrewing a cap), use human-like re-grasp cycles (twist ~85-90 deg, release, unwind wrist back to neutral, re-grasp, and twist again).
 - {camera_summary}
 
 Localization & Manipulation Workflow:
