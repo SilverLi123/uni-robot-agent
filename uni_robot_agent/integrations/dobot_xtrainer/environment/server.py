@@ -23,6 +23,7 @@ from .hardware import (
     LEFT_WRIST_CAMERA_SERIAL,
     RIGHT_WRIST_CAMERA_SERIAL,
     TOP_CAMERA_SERIAL,
+    XTRAINER_RESET_POSE,
     DobotArmConfig,
     DobotTcpArm,
     FakeDobotArm,
@@ -336,6 +337,23 @@ def main() -> None:
     parser.add_argument("--max-step-pos-m", type=float, default=0.05)
     parser.add_argument("--max-step-rot-rad", type=float, default=0.35)
     parser.add_argument("--max-gripper-delta", type=float, default=0.5)
+    parser.add_argument(
+        "--ramp-step",
+        type=float,
+        default=0.01,
+        help="Per-tick joint interpolation step in rad for physical hardware ServoJ streaming (matches X-Trainer-Pi05-Lerobot; 0 disables)",
+    )
+    parser.add_argument(
+        "--ramp-max-steps",
+        type=int,
+        default=100,
+        help="Maximum interpolation substeps per ServoJ ramp or smooth_reset (matches X-Trainer-Pi05-Lerobot)",
+    )
+    parser.add_argument(
+        "--reset-on-start",
+        action="store_true",
+        help="Smoothly interpolate to XTRAINER_RESET_POSE on startup in direct --execute mode (matches X-Trainer-Pi05-Lerobot)",
+    )
     parser.add_argument("--max-episode-steps", type=int, default=1000)
     args = parser.parse_args()
 
@@ -379,6 +397,8 @@ def main() -> None:
             max_step_pos_m=args.max_step_pos_m,
             max_step_rot_rad=args.max_step_rot_rad,
             max_gripper_delta=args.max_gripper_delta,
+            ramp_step_rad=args.ramp_step,
+            ramp_max_steps=args.ramp_max_steps,
         )
         service = build_direct_service(
             args.output_dir,
@@ -397,6 +417,8 @@ def main() -> None:
             pace=pace,
             devices=devices,
         )
+        if args.reset_on_start and args.execute:
+            service.backend.smooth_reset(XTRAINER_RESET_POSE)
     else:
         safety = XTrainerSafetyConfig(
             max_joint_delta_rad=args.max_joint_delta,

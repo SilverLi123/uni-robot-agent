@@ -37,7 +37,7 @@ from uni_robot_agent.services.environment.contracts import (
 from uni_robot_agent.services.environment.snapshots import CameraFrame, CapturedObservation
 
 from .calibration import XTrainerCalibrationManifest, default_cad_calibration_manifest
-from .hardware import DEFAULT_CONTROL_HZ
+from .hardware import DEFAULT_CONTROL_HZ, XTRAINER_RESET_POSE
 
 _LOGGER = logging.getLogger(__name__)
 ARMS: tuple[str, str] = ("left", "right")
@@ -64,6 +64,10 @@ class XTrainerDirectSafetyConfig:
     max_gripper_delta: float = 0.5
     joint_tracking_tolerance_rad: float = 0.25
     gripper_update_threshold: float = 0.0
+    # Reused from reference real driver X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/environment.py:
+    # linearly interpolate physical ServoJ steps at 0.01 rad (~0.57 deg) per 33 Hz tick.
+    ramp_step_rad: float = 0.01
+    ramp_max_steps: int = 100
     wrist_j6_max_offset_from_reset_rad: float = 1.92
     workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
 
@@ -81,6 +85,10 @@ class XTrainerDirectSafetyConfig:
                 raise ValueError(f"{name} must be finite and positive, got {val!r}")
         if not math.isfinite(float(self.gripper_update_threshold)) or self.gripper_update_threshold < 0.0:
             raise ValueError("gripper_update_threshold must be finite and >= 0")
+        if not math.isfinite(float(self.ramp_step_rad)) or self.ramp_step_rad < 0.0:
+            raise ValueError("ramp_step_rad must be finite and >= 0")
+        if int(self.ramp_max_steps) < 1:
+            raise ValueError("ramp_max_steps must be >= 1")
 
 
 def _grasp_site_description(arm: str, calibration: XTrainerCalibrationManifest) -> str:
@@ -269,6 +277,9 @@ class DobotXTrainerDirectAdapter:
         enabled: list[Any] = []
         try:
             for arm in (self.left_arm, self.right_arm):
+                clear_error = getattr(arm, "clear_error", None)
+                if callable(clear_error):
+                    clear_error()
                 arm.enable()
                 enabled.append(arm)
         except BaseException:
@@ -570,21 +581,20 @@ class DobotXTrainerDirectAdapter:
                 diagnostics=res.get("diagnostics", {}),
             )
 
-    def _dispatch_targets(
+    def _send_single_substep(
         self,
-        targets: dict[str, dict[str, Any]],
-        cur_state: EnvironmentState,
-        extra_diagnostics: dict[str, Any],
-    ) -> StepReceipt:
+        q_sub: dict[str, np.ndarray],
+        g_sub: dict[str, float],
+        prev_g: dict[str, float],
+    ) -> tuple[list[str], dict[str, str]]:
+        """Dispatch one concurrent ServoJ + gripper tick matching X-Trainer-Pi05-Lerobot."""
         t0 = time.monotonic()
         futures: dict[str, Any] = {}
         for arm in ARMS:
-            q_tgt = np.asarray(targets[arm]["joints"], dtype=np.float64)
-            g_tgt = float(targets[arm]["gripper"])
-            futures[f"{arm}_arm"] = self._pool.submit(self._arms_by_name[arm].move_joints, q_tgt)
-            if abs(g_tgt - float(self._measured_grippers[arm])) >= self.safety.gripper_update_threshold:
-                futures[f"{arm}_gripper"] = self._pool.submit(self._grippers_by_name[arm].write, g_tgt)
-                self._commanded_grippers[arm] = g_tgt
+            futures[f"{arm}_arm"] = self._pool.submit(self._arms_by_name[arm].move_joints, q_sub[arm])
+            if abs(g_sub[arm] - prev_g[arm]) >= self.safety.gripper_update_threshold:
+                futures[f"{arm}_gripper"] = self._pool.submit(self._grippers_by_name[arm].write, g_sub[arm])
+                self._commanded_grippers[arm] = g_sub[arm]
 
         wait(list(futures.values()))
         succeeded: list[str] = []
@@ -596,42 +606,127 @@ class DobotXTrainerDirectAdapter:
             except Exception as exc:
                 errors[key] = str(exc)
 
-        if errors:
-            if self.physical_hardware:
-                self._operator_recovery_required = True
-            try:
-                self._refresh_measured_state()
-                post_state = self._state_from_cache()
-            except Exception:
-                post_state = cur_state
-            self._steps += 1
-            return StepReceipt(
-                accepted=False,
-                state=post_state,
-                diagnostics={
-                    "reason": "hardware_step_failed",
-                    "errors": errors,
-                    "succeeded_channels": succeeded,
-                    **extra_diagnostics,
-                },
-                execution_outcome="partial" if succeeded else "unknown",
-                stop_confirmed=not self.physical_hardware,
-                requires_operator_recovery=self.physical_hardware,
-            )
-
-        if self.pace and self.control_frequency_hz > 0:
+        if not errors and self.pace and self.control_frequency_hz > 0:
             remaining = (1.0 / self.control_frequency_hz) - (time.monotonic() - t0)
             if remaining > 0.0:
                 time.sleep(remaining)
+        return succeeded, errors
+
+    def _dispatch_targets(
+        self,
+        targets: dict[str, dict[str, Any]],
+        cur_state: EnvironmentState,
+        extra_diagnostics: dict[str, Any],
+    ) -> StepReceipt:
+        q_start = {arm: self._measured_joints[arm].copy() for arm in ARMS}
+        g_start = {arm: float(self._measured_grippers[arm]) for arm in ARMS}
+        q_end = {arm: np.asarray(targets[arm]["joints"], dtype=np.float64) for arm in ARMS}
+        g_end = {arm: float(targets[arm]["gripper"]) for arm in ARMS}
+
+        # Reuse X-Trainer-Pi05-Lerobot's proven ramp_step_rad (0.01 rad/tick at 33 Hz) on real hardware
+        # so Direct steps stream smoothly through ServoJ instead of jumping up to max_joint_delta_rad in 30 ms.
+        if self.physical_hardware and self.safety.ramp_step_rad > 0.0:
+            max_joint_delta = max(float(np.max(np.abs(q_end[arm] - q_start[arm]))) for arm in ARMS)
+            substeps = min(
+                max(1, int(math.ceil((max_joint_delta - 1e-9) / self.safety.ramp_step_rad))),
+                int(self.safety.ramp_max_steps),
+            )
+        else:
+            substeps = 1
+
+        prev_g = dict(g_start)
+        for sub_idx in range(1, substeps + 1):
+            alpha = 1.0 if substeps == 1 else (float(sub_idx) / float(substeps))
+            q_sub = {arm: q_start[arm] + alpha * (q_end[arm] - q_start[arm]) for arm in ARMS}
+            g_sub = {arm: g_start[arm] + alpha * (g_end[arm] - g_start[arm]) for arm in ARMS}
+            succeeded, errors = self._send_single_substep(q_sub, g_sub, prev_g)
+            if errors:
+                if self.physical_hardware:
+                    self._operator_recovery_required = True
+                try:
+                    self._refresh_measured_state()
+                    post_state = self._state_from_cache()
+                except Exception:
+                    post_state = cur_state
+                self._steps += 1
+                return StepReceipt(
+                    accepted=False,
+                    state=post_state,
+                    diagnostics={
+                        "reason": "hardware_step_failed",
+                        "errors": errors,
+                        "succeeded_channels": succeeded,
+                        "ramp_substep": sub_idx,
+                        "ramp_substeps": substeps,
+                        **extra_diagnostics,
+                    },
+                    execution_outcome="partial" if (succeeded or sub_idx > 1) else "unknown",
+                    stop_confirmed=not self.physical_hardware,
+                    requires_operator_recovery=self.physical_hardware,
+                )
+            prev_g = g_sub
 
         self._steps += 1
         self._refresh_measured_state()
         return StepReceipt(
             accepted=True,
             state=self._state_from_cache(),
-            diagnostics=extra_diagnostics,
+            diagnostics={**extra_diagnostics, "ramp_substeps": substeps},
             stop_confirmed=True,
         )
+
+    def smooth_reset(
+        self,
+        target_pose: tuple[float, ...] | list[float] | np.ndarray = XTRAINER_RESET_POSE,
+    ) -> EnvironmentState:
+        """Smoothly interpolate both arms to a 14-D reset pose matching X-Trainer-Pi05-Lerobot.smooth_reset()."""
+        with self._lock:
+            self._require_active()
+            arr = np.asarray(target_pose, dtype=np.float64)
+            if arr.shape != (14,) or not np.isfinite(arr).all():
+                raise RequestRejected(f"Expected finite 14-D reset pose, got shape {arr.shape}")
+            self._refresh_measured_state()
+
+            q_start = {arm: self._measured_joints[arm].copy() for arm in ARMS}
+            g_start = {arm: float(self._measured_grippers[arm]) for arm in ARMS}
+            q_end = {
+                "left": self._check_joint_vector("left", arr[:6], q_start["left"], check_delta=False),
+                "right": self._check_joint_vector("right", arr[7:13], q_start["right"], check_delta=False),
+            }
+            g_end = {
+                "left": float(np.clip(arr[6], 0.0, 1.0)),
+                "right": float(np.clip(arr[13], 0.0, 1.0)),
+            }
+
+            start_14 = np.concatenate([q_start["left"], [g_start["left"]], q_start["right"], [g_start["right"]]])
+            end_14 = np.concatenate([q_end["left"], [g_end["left"]], q_end["right"], [g_end["right"]]])
+            max_delta = float(np.max(np.abs(end_14 - start_14)))
+            step_size = max(float(self.safety.ramp_step_rad), 1e-6)
+            steps = min(max(1, int(math.ceil((max_delta - 1e-9) / step_size))), int(self.safety.ramp_max_steps))
+
+            waypoints: list[tuple[dict[str, np.ndarray], dict[str, float]]] = []
+            for idx in range(1, steps + 1):
+                alpha = float(idx) / float(steps)
+                q_sub = {arm: q_start[arm] + alpha * (q_end[arm] - q_start[arm]) for arm in ARMS}
+                g_sub = {arm: g_start[arm] + alpha * (g_end[arm] - g_start[arm]) for arm in ARMS}
+                ok_col, violations = self._kin.check_collision(q_sub["left"], q_sub["right"], self._kin_data)
+                if not ok_col:
+                    raise RequestRejected(
+                        f"Reset ramp substep {idx}/{steps} failed collision preflight: {', '.join(violations)}"
+                    )
+                waypoints.append((q_sub, g_sub))
+
+            prev_g = dict(g_start)
+            for idx, (q_sub, g_sub) in enumerate(waypoints, start=1):
+                _, errors = self._send_single_substep(q_sub, g_sub, prev_g)
+                if errors:
+                    if self.physical_hardware:
+                        self._operator_recovery_required = True
+                    raise RuntimeError(f"smooth_reset failed at substep {idx}/{steps}: {errors}")
+                prev_g = g_sub
+
+            self._refresh_measured_state()
+            return self._state_from_cache()
 
     def step_pose(self, command: PoseCommand) -> StepReceipt:
         with self._lock:
