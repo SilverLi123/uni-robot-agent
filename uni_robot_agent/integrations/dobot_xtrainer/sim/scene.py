@@ -383,17 +383,20 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
             "Unscrew the orange cap from the water bottle using both arms: first locate the water "
             "bottle, orange screw cap, and green target square. Approach the lower bottle cylinder "
             "from the front-left (+X/+Y) diagonal angled slightly downward (~25 deg below horizontal, "
-            "e.g. roll~2.01, pitch~0.0, yaw~-0.79 rad, so the left arm stays elbow-up and clear of "
-            "the workbench) and close the left gripper to hold the bottle firmly against torque. "
-            "Then grasp the orange screw cap from above (top-down) with the right arm. Because "
-            "external wrist camera/gripper cables restrict J6 to +/-110 deg around reset neutral, "
-            "unscrew the cap using at least two re-grasp turns (twist counter-clockwise ~85-95 deg "
-            "while rising ~7 mm along the threads, release the cap, unwind the right wrist back "
-            "clockwise to neutral, re-grasp the cap, and twist counter-clockwise another ~90-95 deg "
-            "while rising ~7 mm) until total cap rotation exceeds 169 deg and threads disengage. "
-            "Lift the cap cleanly off the bottle neck and place it inside the green target square "
-            "on the right side of the table, then release both the cap and the bottle (keeping the "
-            "bottle upright) and withdraw both arms."
+            "roll~2.01, pitch~0.0) in two cable-safe steps: stage ~6 cm back with yaw~-0.52 rad "
+            "(keeping left J6 well below its +3.49 rad cable limit), then close in around the lower "
+            "bottle body with yaw~-0.79 rad and close the left gripper to hold the bottle firmly "
+            "against torque. Then grasp the orange screw cap from above (top-down) with the right "
+            "arm. Because external wrist camera/gripper cables restrict J6 to +/-110 deg around "
+            "reset neutral, unscrew the cap using two re-grasp turns: pre-wind slightly clockwise "
+            "(e.g. ~-35 deg from neutral), grasp the cap, twist counter-clockwise ~105-115 deg "
+            "(to ~+75-80 deg from neutral while rising ~7 mm along the threads), release the cap, "
+            "lift slightly and unwind the right wrist back clockwise to ~-35 deg, descend and "
+            "re-grasp the cap, and twist counter-clockwise another ~105 deg while rising ~7 mm "
+            "until total cap rotation exceeds 169 deg and threads disengage. Lift the cap cleanly "
+            "off the bottle neck and place it inside the green target square on the right side of "
+            "the table, then release both the cap and the bottle (retracting the left arm back via "
+            "the diagonal staging pose so the bottle stays upright) and withdraw both arms."
         ),
         objects=(
             {
@@ -744,6 +747,19 @@ def _add_nova2_arm_subtree(
         group=3,
         mass=0.18,
     )
+    # Protective collision box covering the protruding wrist RealSense D405 camera & aluminum bracket
+    # (CAD gripper_body.stl extends y in [+0.036, +0.108], z in [+0.003, +0.059] on the +Y camera side).
+    mount.add_geom(
+        name=f"{prefix}wrist_cam_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[-0.001, 0.072, 0.031],
+        size=[0.025, 0.038, 0.029],
+        rgba=[0.95, 0.45, 0.15, 0.30],
+        contype=1,
+        conaffinity=1,
+        group=3,
+        mass=0.06,
+    )
     mount.add_site(
         name=f"{prefix}grasp_site",
         type=mujoco.mjtGeom.mjGEOM_SPHERE,
@@ -799,6 +815,19 @@ def _add_nova2_arm_subtree(
                 group=2,
                 mass=0.0,
             )
+        fbody.add_geom(
+            name=f"{prefix}finger_{suffix}_strut_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[sign * 0.012, 0.0, 0.130],
+            size=[0.011, 0.022, 0.025],
+            rgba=[0.95, 0.70, 0.25, 0.28],
+            contype=1,
+            conaffinity=1,
+            group=3,
+            mass=0.04,
+            condim=4,
+            friction=[0.9, 0.005, 0.0002],
+        )
         fbody.add_geom(
             name=f"{prefix}finger_{suffix}_pad_col",
             type=mujoco.mjtGeom.mjGEOM_BOX,
@@ -1139,7 +1168,7 @@ def build_xtrainer_spec(
     else:
         _add_procedural_workstation_visuals(spec, static_colliders)
 
-    # Non-visual static collision boxes for aluminum gantry & control box (group=3).
+    # Non-visual static collision boxes for aluminum gantry, control box, and rear master teleop arms (group=3).
     for idx, col_box in enumerate(static_colliders):
         raw_name = str(col_box["name"])
         prefix = "control_box_col" if raw_name == "control_box" else f"gantry_col_{idx}"
@@ -1153,6 +1182,16 @@ def build_xtrainer_spec(
             conaffinity=1,
             group=3,
         )
+    spec.worldbody.add_geom(
+        name="master_arms_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[-0.605, 0.0, 0.207],
+        size=[0.148, 0.417, 0.183],
+        rgba=[0.9, 0.3, 0.2, 0.20],
+        contype=1,
+        conaffinity=1,
+        group=3,
+    )
 
     # Target zone mat on top of EVA mat (visual).
     for zone in preset.zones:
