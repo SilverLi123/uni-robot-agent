@@ -168,7 +168,22 @@ class DobotXTrainerMuJoCoSimulator:
         self._object_geom_ids: dict[str, int] = {
             name: int(self.model.geom(f"{name}_geom").id) for name in self._object_names
         }
-        self._geom_id_to_object: dict[int, str] = {gid: name for name, gid in self._object_geom_ids.items()}
+        # Map every collision geom belonging to an object body (or its child bodies, e.g. gears/Rubik's layers)
+        # plus rotating fixture bodies like drive_gear so finger contact tracking is always complete.
+        self._geom_id_to_object: dict[int, str] = {}
+        tracked_roots = set(self._object_names)
+        if mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "drive_gear") >= 0:
+            tracked_roots.add("drive_gear")
+        for gid in range(int(self.model.ngeom)):
+            if int(self.model.geom_contype[gid]) == 0 and int(self.model.geom_conaffinity[gid]) == 0:
+                continue
+            bid = int(self.model.geom_bodyid[gid])
+            while bid > 0:
+                bname = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_BODY, bid)
+                if bname in tracked_roots:
+                    self._geom_id_to_object[gid] = str(bname)
+                    break
+                bid = int(self.model.body_parentid[bid])
         self._target_geom_id = self._object_geom_ids[self.preset.target_object]
         self._arm_finger_geom_ids: dict[str, set[int]] = {
             arm: {int(self.model.geom(f"{arm}_finger_{s}_pad_col").id) for s in ("a", "b")}
@@ -193,13 +208,17 @@ class DobotXTrainerMuJoCoSimulator:
         self._commanded_grippers: dict[str, float] = {"left": 1.0, "right": 1.0}
         self._initial_object_xyz: dict[str, np.ndarray] = {}
         self._object_lifted_max_z_m: dict[str, float] = {}
-        self._object_contacted_arms: dict[str, set[str]] = {name: set() for name in self._object_names}
+        self._object_contacted_arms: dict[str, set[str]] = {name: set() for name in tracked_roots}
         self._initial_target_xyz = np.zeros(3, dtype=np.float64)
         self._lifted_max_z_m = 0.0
         self._had_finger_contact = False
         self._thread_caps: dict[str, dict[str, Any]] = {}
+        self._draw_tracker: dict[str, Any] | None = None
+        self._gear_tracker: dict[str, Any] | None = None
+        self._rubiks_tracker: dict[str, Any] | None = None
         for obj in self.preset.objects:
-            if str(obj.get("kind", "")).lower() == "bottle_cap" and obj.get("attached_to"):
+            kind_l = str(obj.get("kind", "")).lower()
+            if kind_l == "bottle_cap" and obj.get("attached_to"):
                 cname = str(obj["name"])
                 spin_j = self.model.joint(f"{cname}_thread_spin")
                 slide_j = self.model.joint(f"{cname}_thread_slide")
@@ -213,6 +232,51 @@ class DobotXTrainerMuJoCoSimulator:
                     "threshold_rad": float(obj.get("unscrew_threshold_rad", 2.95)),
                     "unscrewed": False,
                     "max_spin_rad": 0.0,
+                }
+            elif kind_l == "rubiks_cube":
+                rname = str(obj["name"])
+                self._rubiks_tracker = {
+                    "object": rname,
+                    "u_qpos_adr": int(self.model.joint(f"{rname}_u_spin").qposadr[0]),
+                    "d_qpos_adr": int(self.model.joint(f"{rname}_d_spin").qposadr[0]),
+                    "initial_u_spin_rad": float(obj.get("initial_u_spin_rad", math.pi / 2.0)),
+                    "initial_d_spin_rad": float(obj.get("initial_d_spin_rad", -math.pi / 2.0)),
+                }
+
+        for fx in self.preset.fixtures:
+            ftype = str(fx.get("type", "")).lower()
+            if ftype == "whiteboard":
+                ink_gids: list[int] = []
+                for k in range(int(fx.get("ink_dot_count", 180))):
+                    gid = int(mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, f"ink_dot_{k}"))
+                    if gid >= 0:
+                        ink_gids.append(gid)
+                pos = [float(v) for v in fx["pos"]]
+                hs = [float(v) for v in fx["half_size"]]
+                self._draw_tracker = {
+                    "tip_site_id": int(self.model.site(f"{self.preset.target_object}_tip").id),
+                    "board_center_xy": (pos[0], pos[1]),
+                    "board_half_xy": (hs[0], hs[1]),
+                    "board_top_z": pos[2] + hs[2],
+                    "ink_gids": ink_gids,
+                    "next_ink_idx": 0,
+                    "points": [],
+                    "total_ink_length_m": 0.0,
+                }
+            elif ftype == "gear_board":
+                drive_j = self.model.joint("drive_gear_spin")
+                self._gear_tracker = {
+                    "object": self.preset.target_object,
+                    "drive_qpos_adr": int(drive_j.qposadr[0]),
+                    "target_shaft_xy": (float(fx["target_shaft_xy"][0]), float(fx["target_shaft_xy"][1])),
+                    "board_top_z": float(fx.get("board_top_z", 0.012)),
+                    "last_drive_rad": None,
+                    "last_driven_yaw": None,
+                    "drive_spin_while_seated_rad": 0.0,
+                    "driven_spin_while_seated_rad": 0.0,
+                    "drive_net_while_seated_rad": 0.0,
+                    "driven_net_while_seated_rad": 0.0,
+                    "ever_seated": False,
                 }
 
         self._worker.submit(self._init_on_worker).result()
@@ -238,6 +302,9 @@ class DobotXTrainerMuJoCoSimulator:
 
     def _init_on_worker(self) -> None:
         mujoco.mj_resetData(self.model, self.data)
+        if self._rubiks_tracker is not None:
+            self.data.qpos[self._rubiks_tracker["u_qpos_adr"]] = self._rubiks_tracker["initial_u_spin_rad"]
+            self.data.qpos[self._rubiks_tracker["d_qpos_adr"]] = self._rubiks_tracker["initial_d_spin_rad"]
         self._solve_clean_home_if_needed()
         for arm in ARMS:
             q = self.home_joints[arm]
@@ -473,6 +540,69 @@ class DobotXTrainerMuJoCoSimulator:
                 if obj_name == self.preset.target_object:
                     self._had_finger_contact = True
 
+        # Live ink stamping for draw_with_pen when the grasped marker tip touches the whiteboard.
+        if self._draw_tracker is not None and self._had_finger_contact:
+            dt = self._draw_tracker
+            tip = np.asarray(self.data.site_xpos[dt["tip_site_id"]], dtype=np.float64)
+            bx, by = dt["board_center_xy"]
+            hx, hy = dt["board_half_xy"]
+            tz = float(dt["board_top_z"])
+            if (
+                np.isfinite(tip).all()
+                and abs(float(tip[0]) - bx) <= hx
+                and abs(float(tip[1]) - by) <= hy
+                and (tz - 0.005) <= float(tip[2]) <= (tz + 0.009)
+            ):
+                pts = dt["points"]
+                pt_xy = (float(tip[0]), float(tip[1]))
+                if not pts:
+                    pts.append(pt_xy)
+                    if dt["next_ink_idx"] < len(dt["ink_gids"]):
+                        gid = dt["ink_gids"][dt["next_ink_idx"]]
+                        self.model.geom_pos[gid] = [pt_xy[0], pt_xy[1], tz + 0.0005]
+                        dt["next_ink_idx"] += 1
+                else:
+                    dist = math.hypot(pt_xy[0] - pts[-1][0], pt_xy[1] - pts[-1][1])
+                    if dist >= 0.003:
+                        if dist <= 0.035:
+                            dt["total_ink_length_m"] += dist
+                        pts.append(pt_xy)
+                        if dt["next_ink_idx"] < len(dt["ink_gids"]):
+                            gid = dt["ink_gids"][dt["next_ink_idx"]]
+                            self.model.geom_pos[gid] = [pt_xy[0], pt_xy[1], tz + 0.0005]
+                            dt["next_ink_idx"] += 1
+
+        # Live gear seating & coupled mesh rotation tracking for fit_gears.
+        if self._gear_tracker is not None:
+            gt = self._gear_tracker
+            g_pos = np.asarray(self.data.body(gt["object"]).xpos, dtype=np.float64)
+            g_xmat = np.asarray(self.data.body(gt["object"]).xmat, dtype=np.float64).reshape(3, 3)
+            g_up_z = float(g_xmat[2, 2])
+            sx, sy = gt["target_shaft_xy"]
+            seat_xy = math.hypot(float(g_pos[0]) - sx, float(g_pos[1]) - sy)
+            tz = float(gt["board_top_z"])
+            seated_now = seat_xy <= 0.011 and g_up_z >= 0.94 and (tz + 0.004) <= float(g_pos[2]) <= (tz + 0.016)
+            drive_ang = float(self.data.qpos[gt["drive_qpos_adr"]])
+            driven_yaw = float(math.atan2(g_xmat[1, 0], g_xmat[0, 0]))
+            if seated_now:
+                gt["ever_seated"] = True
+                if gt["last_drive_rad"] is not None and gt["last_driven_yaw"] is not None:
+                    d_drive = drive_ang - float(gt["last_drive_rad"])
+                    d_driven = math.atan2(
+                        math.sin(driven_yaw - float(gt["last_driven_yaw"])),
+                        math.cos(driven_yaw - float(gt["last_driven_yaw"])),
+                    )
+                    if abs(d_drive) < 0.5 and abs(d_driven) < 0.5:
+                        gt["drive_spin_while_seated_rad"] += abs(d_drive)
+                        gt["driven_spin_while_seated_rad"] += abs(d_driven)
+                        gt["drive_net_while_seated_rad"] += d_drive
+                        gt["driven_net_while_seated_rad"] += d_driven
+                gt["last_drive_rad"] = drive_ang
+                gt["last_driven_yaw"] = driven_yaw
+            else:
+                gt["last_drive_rad"] = None
+                gt["last_driven_yaw"] = None
+
     def render_cameras(
         self,
         cameras: list[str],
@@ -610,6 +740,185 @@ class DobotXTrainerMuJoCoSimulator:
         arms_satisfied = set(required_arms) <= set(contacted)
 
         gtype = str(goal.get("type", "zone"))
+        if gtype == "draw_shape":
+            dt = self._draw_tracker or {"points": [], "total_ink_length_m": 0.0, "next_ink_idx": 0}
+            pts = list(dt["points"])
+            verts = [[float(v[0]), float(v[1])] for v in goal["vertices_xy"]]
+            v_tol = float(goal.get("vertex_tolerance_m", 0.016))
+            e_tol = float(goal.get("edge_tolerance_m", 0.016))
+            min_cov = float(goal.get("min_edge_coverage", 0.72))
+            min_len = float(goal.get("min_ink_length_m", 0.20))
+
+            verts_visited: list[bool] = []
+            for vx, vy in verts:
+                hit = any(math.hypot(px - vx, py - vy) <= v_tol for px, py in pts)
+                verts_visited.append(hit)
+
+            edge_coverages: list[float] = []
+            n_bins = 12
+            for vi in range(len(verts)):
+                x0, y0 = verts[vi]
+                x1, y1 = verts[(vi + 1) % len(verts)]
+                covered = 0
+                for bi in range(n_bins):
+                    t = (bi + 0.5) / n_bins
+                    sx = x0 + t * (x1 - x0)
+                    sy = y0 + t * (y1 - y0)
+                    if any(math.hypot(px - sx, py - sy) <= e_tol for px, py in pts):
+                        covered += 1
+                edge_coverages.append(covered / float(n_bins))
+
+            total_len = float(dt["total_ink_length_m"])
+            all_verts = bool(verts_visited and all(verts_visited))
+            edges_ok = bool(edge_coverages and min(edge_coverages) >= min_cov)
+            len_ok = total_len >= min_len
+            lifted_ok = lifted_max_z >= float(init_xyz[2]) + 0.020
+            settled = speed_mps < 0.10
+            success = bool(had_contact and lifted_ok and all_verts and edges_ok and len_ok and released and settled)
+            return {
+                "type": "draw_shape",
+                "object": obj_name,
+                "success": success,
+                "ink_point_count": len(pts),
+                "ink_dots_rendered": int(dt["next_ink_idx"]),
+                "total_ink_length_m": round(total_len, 4),
+                "vertices_visited": verts_visited,
+                "all_vertices_visited": all_verts,
+                "edge_coverages": [round(c, 3) for c in edge_coverages],
+                "min_edge_coverage": round(min(edge_coverages) if edge_coverages else 0.0, 3),
+                "object_final_xyz": np.round(obj_pos, 5).tolist(),
+                "object_initial_xyz": np.round(init_xyz, 5).tolist(),
+                "distance_to_target_xy_m": 0.0 if all_verts else 1.0,
+                "in_target_zone": bool(all_verts and edges_ok),
+                "resting_on_table": bool(float(obj_pos[2]) <= 0.14),
+                "settled": bool(settled),
+                "object_speed_mps": round(speed_mps, 5),
+                "released": bool(released),
+                "min_arm_distance_m": round(min_arm_dist, 5),
+                "lifted": bool(lifted_ok),
+                "lifted_max_z_m": round(lifted_max_z, 5),
+                "had_finger_contact": bool(had_contact),
+                "contacted_arms": contacted,
+                "required_arms": list(required_arms),
+                "required_arms_satisfied": bool(arms_satisfied),
+            }
+
+        if gtype == "fit_and_mesh_gears":
+            gt = self._gear_tracker or {}
+            sx, sy = [float(v) for v in goal["target_shaft_xy"]]
+            board_top_z = float(goal.get("board_top_z_m", 0.012))
+            gear_hh = float(goal.get("gear_half_height_m", 0.008))
+            seat_xy_tol = float(goal.get("seat_xy_tolerance_m", 0.008))
+            seat_z_tol = float(goal.get("seat_z_tolerance_m", 0.007))
+            min_drive_spin = float(goal.get("min_drive_spin_rad", 0.60))
+            min_driven_spin = float(goal.get("min_driven_spin_rad", 0.42))
+
+            dist_xy = float(math.hypot(float(obj_pos[0]) - sx, float(obj_pos[1]) - sy))
+            xmat = np.asarray(self.data.body(obj_name).xmat, dtype=np.float64).reshape(3, 3)
+            gear_up_z = float(xmat[2, 2])
+            seated_xy = dist_xy <= seat_xy_tol
+            seated_z = abs(float(obj_pos[2]) - (board_top_z + gear_hh)) <= seat_z_tol
+            gear_upright = gear_up_z >= 0.95
+            gear_seated = bool(seated_xy and seated_z and gear_upright)
+
+            drive_spin = float(gt.get("drive_spin_while_seated_rad", 0.0))
+            driven_spin = float(gt.get("driven_spin_while_seated_rad", 0.0))
+            drive_net = float(gt.get("drive_net_while_seated_rad", 0.0))
+            driven_net = float(gt.get("driven_net_while_seated_rad", 0.0))
+            counter_rotated = (drive_net * driven_net) < -(0.12 * 0.12)
+            drive_arms = sorted(self._object_contacted_arms.get("drive_gear", set()))
+            drive_contacted = len(drive_arms) >= 1
+            mesh_verified = bool(
+                drive_contacted
+                and drive_spin >= min_drive_spin
+                and driven_spin >= min_driven_spin
+                and counter_rotated
+            )
+            settled = speed_mps < 0.08
+            lifted_ok = lifted_max_z >= float(init_xyz[2]) + 0.025
+            success = bool(had_contact and lifted_ok and gear_seated and mesh_verified and released and settled)
+            return {
+                "type": "fit_and_mesh_gears",
+                "object": obj_name,
+                "success": success,
+                "gear_seated": gear_seated,
+                "seated_xy": seated_xy,
+                "seated_z": seated_z,
+                "gear_upright": gear_upright,
+                "gear_up_z": round(gear_up_z, 5),
+                "drive_gear_contacted_arms": drive_arms,
+                "drive_spin_while_seated_deg": round(math.degrees(drive_spin), 2),
+                "driven_spin_while_seated_deg": round(math.degrees(driven_spin), 2),
+                "drive_net_deg": round(math.degrees(drive_net), 2),
+                "driven_net_deg": round(math.degrees(driven_net), 2),
+                "counter_rotated": bool(counter_rotated),
+                "mesh_verified": mesh_verified,
+                "object_final_xyz": np.round(obj_pos, 5).tolist(),
+                "object_initial_xyz": np.round(init_xyz, 5).tolist(),
+                "distance_to_target_xy_m": round(dist_xy, 5),
+                "in_target_zone": gear_seated,
+                "resting_on_table": bool(seated_z),
+                "settled": bool(settled),
+                "object_speed_mps": round(speed_mps, 5),
+                "released": bool(released),
+                "min_arm_distance_m": round(min_arm_dist, 5),
+                "lifted": bool(lifted_ok),
+                "lifted_max_z_m": round(lifted_max_z, 5),
+                "had_finger_contact": bool(had_contact),
+                "contacted_arms": contacted,
+                "required_arms": list(required_arms),
+                "required_arms_satisfied": bool(arms_satisfied),
+            }
+
+        if gtype == "solve_rubiks_cube":
+            rt = self._rubiks_tracker or {}
+            tol_rad = float(goal.get("angle_tolerance_rad", 0.22))
+            obj_hh = float(goal.get("object_half_height_m", 0.030))
+            pad_top_z = float(goal.get("pad_top_z_m", 0.0))
+            u_rad = float(self.data.qpos[rt["u_qpos_adr"]]) if "u_qpos_adr" in rt else math.pi
+            d_rad = float(self.data.qpos[rt["d_qpos_adr"]]) if "d_qpos_adr" in rt else math.pi
+            u_err = abs(math.atan2(math.sin(u_rad), math.cos(u_rad)))
+            d_err = abs(math.atan2(math.sin(d_rad), math.cos(d_rad)))
+            u_solved = u_err <= tol_rad
+            d_solved = d_err <= tol_rad
+            xmat = np.asarray(self.data.body(obj_name).xmat, dtype=np.float64).reshape(3, 3)
+            # Cube may finish resting flat on any of its 6 faces on the pedestal or workbench.
+            cube_up_z = float(xmat[2, 2])
+            cube_flat = float(np.max(np.abs(xmat[2, :]))) >= 0.94
+            resting_on_table = 0.018 <= float(obj_pos[2]) <= (pad_top_z + obj_hh + 0.015)
+            settled = speed_mps < 0.08
+            bimanual_contact = len(set(contacted)) >= 2
+            success = bool(u_solved and d_solved and cube_flat and resting_on_table and settled and released and bimanual_contact)
+            return {
+                "type": "solve_rubiks_cube",
+                "object": obj_name,
+                "success": success,
+                "u_layer_angle_deg": round(math.degrees(u_rad), 2),
+                "d_layer_angle_deg": round(math.degrees(d_rad), 2),
+                "u_layer_error_deg": round(math.degrees(u_err), 2),
+                "d_layer_error_deg": round(math.degrees(d_err), 2),
+                "u_layer_solved": bool(u_solved),
+                "d_layer_solved": bool(d_solved),
+                "cube_up_z": round(cube_up_z, 5),
+                "cube_flat": bool(cube_flat),
+                "bimanual_contact": bool(bimanual_contact),
+                "object_final_xyz": np.round(obj_pos, 5).tolist(),
+                "object_initial_xyz": np.round(init_xyz, 5).tolist(),
+                "distance_to_target_xy_m": round(float(math.hypot(float(obj_pos[0]) - 0.04, float(obj_pos[1]))), 5),
+                "in_target_zone": bool(u_solved and d_solved),
+                "resting_on_table": bool(resting_on_table),
+                "settled": bool(settled),
+                "object_speed_mps": round(speed_mps, 5),
+                "released": bool(released),
+                "min_arm_distance_m": round(min_arm_dist, 5),
+                "lifted": bool(lifted_max_z >= float(init_xyz[2]) + 0.015),
+                "lifted_max_z_m": round(lifted_max_z, 5),
+                "had_finger_contact": bool(had_contact),
+                "contacted_arms": contacted,
+                "required_arms": ["left", "right"],
+                "required_arms_satisfied": bool(bimanual_contact),
+            }
+
         if gtype == "unscrew_cap":
             bottle_name = str(goal["bottle_object"])
             bottle_pos = np.asarray(self.data.body(bottle_name).xpos, dtype=np.float64)

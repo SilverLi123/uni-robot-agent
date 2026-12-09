@@ -106,6 +106,7 @@ class TaskPresetSpec:
     zones: tuple[dict[str, Any], ...]
     goals: tuple[dict[str, Any], ...] = ()
     obstacles: tuple[dict[str, Any], ...] = ()
+    fixtures: tuple[dict[str, Any], ...] = ()
 
 
 TASK_PRESETS: dict[str, TaskPresetSpec] = {
@@ -438,6 +439,192 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
                 "zone_half_size_xy": (0.065, 0.065),
                 "object_half_height_m": 0.013,
                 "unscrew_threshold_rad": 2.95,
+            },
+        ),
+    ),
+    "draw_with_pen": TaskPresetSpec(
+        name="draw_with_pen",
+        target_object="marker_pen",
+        distractor_objects=(),
+        target_zone_center_xy=(0.04, -0.07),
+        target_zone_half_size_xy=(0.10, 0.10),
+        object_half_height_m=0.042,
+        default_instruction=(
+            "Pick up the blue whiteboard marker from the pen holder on the right side of the table "
+            "using the right arm (top-down grasp on the white square grip sleeve near z~0.060 m), lift it "
+            "cleanly out of the holder, lower the marker tip onto the white drawing board (z_grasp~0.066 m "
+            "so the felt tip touches the board at z=0.004 m), and draw a closed triangle connecting "
+            "all three colored target dots (red -> green -> blue -> red) so visible blue ink covers "
+            "every edge. Lift the pen off the board when finished and release it safely."
+        ),
+        objects=(
+            {
+                "name": "marker_pen",
+                "kind": "marker_pen",
+                "shape": "cylinder",
+                "pos": [0.10, -0.22, 0.046],
+                "size": [0.011, 0.042],
+                "rgba": [0.10, 0.42, 0.94, 1.0],
+                "mass": 0.050,
+                "fixed_xy": True,
+            },
+        ),
+        zones=(),
+        fixtures=(
+            {
+                "type": "whiteboard",
+                "name": "whiteboard",
+                "pos": [0.04, -0.07, 0.002],
+                "half_size": [0.105, 0.105, 0.002],
+                "vertices_xy": [
+                    [0.085, -0.070],
+                    [-0.005, -0.115],
+                    [-0.005, -0.025],
+                ],
+                "ink_dot_count": 180,
+            },
+            {
+                "type": "pen_holder",
+                "name": "pen_holder",
+                "pos": [0.10, -0.22, 0.0],
+                "inner_half_xy": 0.0135,
+                "wall_thickness": 0.005,
+                "wall_height": 0.032,
+                "base_thickness": 0.004,
+            },
+        ),
+        goals=(
+            {
+                "type": "draw_shape",
+                "object": "marker_pen",
+                "vertices_xy": [
+                    [0.085, -0.070],
+                    [-0.005, -0.115],
+                    [-0.005, -0.025],
+                ],
+                "vertex_tolerance_m": 0.016,
+                "edge_tolerance_m": 0.016,
+                "min_edge_coverage": 0.72,
+                "min_ink_length_m": 0.20,
+                "board_top_z_m": 0.004,
+            },
+        ),
+    ),
+    "fit_gears": TaskPresetSpec(
+        name="fit_gears",
+        target_object="orange_gear",
+        distractor_objects=(),
+        target_zone_center_xy=(0.04, -0.020),
+        target_zone_half_size_xy=(0.045, 0.045),
+        object_half_height_m=0.008,
+        default_instruction=(
+            "Assemble and mesh-test the two interlocking spur gears using both arms: first locate "
+            "the loose orange 8-tooth gear on the left side of the table, the empty steel target "
+            "shaft ringed in green on the dark gear board, and the blue drive gear mounted next to it. "
+            "Grasp the orange gear's raised central collar from above with the left arm, carry it "
+            "above the green-ringed target shaft, and lower it straight onto the shaft so its teeth "
+            "interleave cleanly with the blue drive gear and it seats flush on the baseplate. Release "
+            "and withdraw the left arm. Then grasp the blue drive gear's top knob with the right arm "
+            "and twist it smoothly (~65-80 deg, staying within J6 +/-110 deg cable limits) so the "
+            "meshed teeth physically spin the seated orange gear to verify proper mesh alignment, "
+            "then release and withdraw both arms."
+        ),
+        objects=(
+            {
+                "name": "orange_gear",
+                "kind": "spur_gear",
+                "shape": "cylinder",
+                "pos": [0.04, 0.13, 0.0085],
+                "size": [0.042, 0.008],
+                "rgba": [0.95, 0.44, 0.10, 1.0],
+                "mass": 0.085,
+                "num_teeth": 8,
+                "tooth_phase_rad": math.pi / 8.0,
+            },
+        ),
+        zones=(),
+        fixtures=(
+            {
+                "type": "gear_board",
+                "name": "gear_board",
+                "pos": [0.04, -0.056, 0.006],
+                "half_size": [0.095, 0.105, 0.006],
+                "drive_shaft_xy": [0.04, -0.092],
+                "target_shaft_xy": [0.04, -0.020],
+                "board_top_z": 0.012,
+                "shaft_radius": 0.0060,
+                "num_teeth": 8,
+            },
+        ),
+        goals=(
+            {
+                "type": "fit_and_mesh_gears",
+                "object": "orange_gear",
+                "drive_gear_body": "drive_gear",
+                "drive_gear_joint": "drive_gear_spin",
+                "target_shaft_xy": [0.04, -0.020],
+                "board_top_z_m": 0.012,
+                "gear_half_height_m": 0.008,
+                "seat_xy_tolerance_m": 0.008,
+                "seat_z_tolerance_m": 0.007,
+                "min_drive_spin_rad": 0.60,
+                "min_driven_spin_rad": 0.42,
+            },
+        ),
+    ),
+    "solve_rubiks_cube": TaskPresetSpec(
+        name="solve_rubiks_cube",
+        target_object="rubiks_cube",
+        distractor_objects=(),
+        target_zone_center_xy=(0.04, 0.00),
+        target_zone_half_size_xy=(0.09, 0.09),
+        object_half_height_m=0.030,
+        default_instruction=(
+            "Solve the scrambled 60 mm 3x3 Rubik's Cube on the center display pedestal using both arms: the "
+            "top white layer (U) is rotated +90 deg and the bottom yellow layer (D) is rotated -90 deg "
+            "relative to the middle band (Red/Blue/Orange/Green). First hold the lower cube layers "
+            "steady from the front-left diagonal (x~0.058, y~0.018, z~0.042 m, roll~1.82, yaw~-0.79) with "
+            "the left arm while grasping the top U-layer (z~0.086 m) from above with the right arm and "
+            "twisting it -90 deg (within J6 +/-110 deg cable limits) so all upper side colors align with "
+            "the middle band. Then release the right arm, lift and flip the cube 180 deg upside down in "
+            "mid-air (handing off to the right arm to place the yellow D-layer on top back on the pedestal), "
+            "stabilize the lower band with the left arm again, and twist the yellow layer with the "
+            "right arm by 90 deg until every face of the cube is a uniform solid color. Release the "
+            "cube resting cleanly on the pedestal/table and withdraw both arms."
+        ),
+        objects=(
+            {
+                "name": "rubiks_cube",
+                "kind": "rubiks_cube",
+                "shape": "box",
+                "pos": [0.04, 0.00, 0.0605],
+                "quat": [math.cos(math.pi / 8.0), 0.0, 0.0, math.sin(math.pi / 8.0)],
+                "size": [0.030, 0.030, 0.030],
+                "rgba": [0.08, 0.08, 0.09, 1.0],
+                "mass": 0.30,
+                "initial_u_spin_rad": math.pi / 2.0,
+                "initial_d_spin_rad": -math.pi / 2.0,
+            },
+        ),
+        zones=(),
+        fixtures=(
+            {
+                "type": "rubiks_pad",
+                "name": "rubiks_pad",
+                "pos": [0.04, 0.00, 0.015],
+                "radius": 0.025,
+                "half_height": 0.015,
+            },
+        ),
+        goals=(
+            {
+                "type": "solve_rubiks_cube",
+                "object": "rubiks_cube",
+                "u_joint": "rubiks_cube_u_spin",
+                "d_joint": "rubiks_cube_d_spin",
+                "angle_tolerance_rad": 0.22,
+                "object_half_height_m": 0.030,
+                "pad_top_z_m": 0.030,
             },
         ),
     ),
@@ -938,6 +1125,590 @@ def _add_procedural_workstation_visuals(
         )
 
 
+def _quat_z(angle_rad: float) -> list[float]:
+    half = 0.5 * float(angle_rad)
+    return [math.cos(half), 0.0, 0.0, math.sin(half)]
+
+
+def _add_whiteboard_fixture(spec: mujoco.MjSpec, fx: dict[str, Any]) -> None:
+    """Add tabletop drawing whiteboard with 3 colored target vertices and pre-allocated ink dot pool."""
+    name = str(fx["name"])
+    pos = [float(v) for v in fx["pos"]]
+    hs = [float(v) for v in fx["half_size"]]
+    top_z = pos[2] + hs[2]
+
+    # Collision & visible white drawing surface (low sliding friction like a dry-erase whiteboard).
+    spec.worldbody.add_geom(
+        name=f"{name}_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=pos,
+        size=hs,
+        rgba=[0.96, 0.97, 0.98, 1.0],
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=3,
+        friction=[0.05, 0.002, 0.0001],
+    )
+    # Dark slim bezel frame around the whiteboard.
+    bw = 0.006
+    bh = hs[2] + 0.0008
+    for idx, (fp, fs) in enumerate(
+        (
+            ([pos[0] + hs[0] + bw, pos[1], bh], [bw, hs[1] + 2 * bw, bh]),
+            ([pos[0] - hs[0] - bw, pos[1], bh], [bw, hs[1] + 2 * bw, bh]),
+            ([pos[0], pos[1] + hs[1] + bw, bh], [hs[0], bw, bh]),
+            ([pos[0], pos[1] - hs[1] - bw, bh], [hs[0], bw, bh]),
+        )
+    ):
+        spec.worldbody.add_geom(
+            name=f"{name}_frame_{idx}_vis",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=fp,
+            size=fs,
+            rgba=[0.18, 0.21, 0.26, 1.0],
+            contype=0,
+            conaffinity=0,
+            group=2,
+        )
+
+    # Colored vertex dots (Red, Green, Blue) and subtle dashed guide segments.
+    verts = [[float(v[0]), float(v[1])] for v in fx["vertices_xy"]]
+    dot_colors = (
+        [0.92, 0.16, 0.16, 1.0],
+        [0.14, 0.74, 0.26, 1.0],
+        [0.14, 0.44, 0.94, 1.0],
+    )
+    for vi, (vx, vy) in enumerate(verts):
+        spec.worldbody.add_geom(
+            name=f"{name}_vertex_{vi}_vis",
+            type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+            pos=[vx, vy, top_z + 0.0003],
+            size=[0.0065, 0.0003],
+            rgba=dot_colors[vi % len(dot_colors)],
+            contype=0,
+            conaffinity=0,
+            group=2,
+        )
+        nx, ny = verts[(vi + 1) % len(verts)]
+        mx, my = 0.5 * (vx + nx), 0.5 * (vy + ny)
+        length = math.hypot(nx - vx, ny - vy)
+        ang = math.atan2(ny - vy, nx - vx)
+        spec.worldbody.add_geom(
+            name=f"{name}_guide_{vi}_vis",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[mx, my, top_z + 0.00018],
+            quat=_quat_z(ang),
+            size=[0.5 * length, 0.0011, 0.00018],
+            rgba=[0.74, 0.78, 0.84, 1.0],
+            contype=0,
+            conaffinity=0,
+            group=2,
+        )
+
+    # Pre-allocated pool of visual-only ink dots dynamically stamped onto the whiteboard as the pen tip draws.
+    ink_count = int(fx.get("ink_dot_count", 180))
+    for k in range(ink_count):
+        spec.worldbody.add_geom(
+            name=f"ink_dot_{k}",
+            type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+            pos=[0.0, 0.0, -0.5],
+            size=[0.0028, 0.00045],
+            rgba=[0.06, 0.34, 0.96, 1.0],
+            contype=0,
+            conaffinity=0,
+            group=2,
+        )
+
+
+def _add_pen_holder_fixture(spec: mujoco.MjSpec, fx: dict[str, Any]) -> None:
+    """Add an open 4-wall upright pen stand holding the marker pen cleanly vertical."""
+    name = str(fx["name"])
+    px, py, pz = [float(v) for v in fx["pos"]]
+    inner = float(fx.get("inner_half_xy", 0.0135))
+    wt = float(fx.get("wall_thickness", 0.005))
+    wh = float(fx.get("wall_height", 0.032))
+    bt = float(fx.get("base_thickness", 0.004))
+    outer = inner + wt
+    rgba = [0.22, 0.26, 0.32, 1.0]
+
+    # Base pad.
+    spec.worldbody.add_geom(
+        name=f"{name}_base_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[px, py, pz + 0.5 * bt],
+        size=[outer + 0.008, outer + 0.008, 0.5 * bt],
+        rgba=rgba,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=3,
+        friction=[0.8, 0.01, 0.0002],
+    )
+    # 4 low side walls forming a snug open pocket around the marker barrel.
+    wall_cz = pz + bt + 0.5 * wh
+    for idx, (wp, ws) in enumerate(
+        (
+            ([px + inner + 0.5 * wt, py, wall_cz], [0.5 * wt, outer, 0.5 * wh]),
+            ([px - inner - 0.5 * wt, py, wall_cz], [0.5 * wt, outer, 0.5 * wh]),
+            ([px, py + inner + 0.5 * wt, wall_cz], [inner, 0.5 * wt, 0.5 * wh]),
+            ([px, py - inner - 0.5 * wt, wall_cz], [inner, 0.5 * wt, 0.5 * wh]),
+        )
+    ):
+        spec.worldbody.add_geom(
+            name=f"{name}_wall_{idx}_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=wp,
+            size=ws,
+            rgba=[0.28, 0.33, 0.40, 1.0],
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=3,
+            friction=[0.25, 0.005, 0.0001],
+        )
+
+
+def _add_spur_gear_geoms(
+    body: Any,
+    name: str,
+    *,
+    num_teeth: int,
+    tooth_phase_rad: float,
+    rgba: list[float],
+    hub_rgba: list[float],
+    mass: float,
+    hollow_bore: bool,
+    top_knob: bool,
+) -> None:
+    """Build an 8-tooth rigid-body spur gear (either solid+knob drive gear or hollow-bore driven gear)."""
+    half_h = 0.008
+    r_root = 0.027
+    r_out = 0.042
+    r_mid = 0.5 * (r_root + r_out)
+    half_radial = 0.5 * (r_out - r_root)
+    half_tang = 0.0048
+    tooth_mass = float(mass) * 0.40 / max(1, num_teeth)
+    hub_mass = float(mass) * 0.60
+
+    if hollow_bore:
+        # 8-segment octagonal ring leaving a real Ø 21.2 mm hollow bore (r >= 0.0106 m) for shaft insertion.
+        seg_mass = hub_mass * 0.72 / 8.0
+        for i in range(8):
+            ang = tooth_phase_rad + i * (2.0 * math.pi / 8.0)
+            cx = 0.0188 * math.cos(ang)
+            cy = 0.0188 * math.sin(ang)
+            body.add_geom(
+                name=f"{name}_geom" if i == 0 else f"{name}_ring_{i}",
+                type=mujoco.mjtGeom.mjGEOM_BOX,
+                pos=[cx, cy, 0.0],
+                quat=_quat_z(ang),
+                size=[0.0082, 0.0078, half_h],
+                rgba=rgba,
+                mass=seg_mass,
+                contype=1,
+                conaffinity=1,
+                group=2,
+                condim=4,
+                friction=[0.35, 0.005, 0.0002],
+                solref=[0.005, 1.0],
+                solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+            )
+        # Hollow raised grasp collar (4 walls around r in [0.011, 0.018] m, z in [+0.008, +0.028] m).
+        collar_mass = hub_mass * 0.28 / 4.0
+        for ci in range(4):
+            ang = ci * (0.5 * math.pi)
+            cx = 0.0145 * math.cos(ang)
+            cy = 0.0145 * math.sin(ang)
+            body.add_geom(
+                name=f"{name}_collar_{ci}",
+                type=mujoco.mjtGeom.mjGEOM_BOX,
+                pos=[cx, cy, 0.018],
+                quat=_quat_z(ang),
+                size=[0.0035, 0.0145, 0.010],
+                rgba=hub_rgba,
+                mass=collar_mass,
+                contype=1,
+                conaffinity=1,
+                group=2,
+                condim=4,
+                friction=[1.6, 0.02, 0.001],
+                solref=[0.005, 1.0],
+                solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+            )
+    else:
+        body.add_geom(
+            name=f"{name}_geom",
+            type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+            pos=[0.0, 0.0, 0.0],
+            size=[r_root, half_h],
+            rgba=rgba,
+            mass=hub_mass * 0.70,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=4,
+            friction=[0.35, 0.005, 0.0002],
+        )
+        if top_knob:
+            body.add_geom(
+                name=f"{name}_knob",
+                type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                pos=[0.0, 0.0, 0.022],
+                size=[0.015, 0.014],
+                rgba=hub_rgba,
+                mass=hub_mass * 0.30,
+                contype=1,
+                conaffinity=1,
+                group=2,
+                condim=4,
+                friction=[1.7, 0.025, 0.001],
+                solref=[0.005, 1.0],
+                solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+            )
+
+    # Real rigid collision teeth for genuine tooth-to-tooth meshing.
+    for ti in range(num_teeth):
+        ang = tooth_phase_rad + ti * (2.0 * math.pi / num_teeth)
+        tx = r_mid * math.cos(ang)
+        ty = r_mid * math.sin(ang)
+        body.add_geom(
+            name=f"{name}_tooth_{ti}",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[tx, ty, 0.0],
+            quat=_quat_z(ang),
+            size=[half_radial, half_tang, half_h * 0.96],
+            rgba=rgba,
+            mass=tooth_mass,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=3,
+            friction=[0.22, 0.004, 0.0001],
+            solref=[0.004, 1.0],
+            solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+        )
+
+    # High-contrast white rotation indicator bar + pointer dot.
+    bar_z = 0.0365 if top_knob else (half_h + 0.0008)
+    bar_r = 0.011 if top_knob else 0.026
+    body.add_geom(
+        name=f"{name}_bar_vis",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[0.5 * bar_r, 0.0, bar_z],
+        size=[0.5 * bar_r, 0.0028, 0.0007],
+        rgba=[0.98, 0.98, 0.99, 1.0],
+        contype=0,
+        conaffinity=0,
+        group=2,
+        mass=0.0,
+    )
+    body.add_geom(
+        name=f"{name}_dot_vis",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[bar_r, 0.0, bar_z + 0.0003],
+        size=[0.0032, 0.0007],
+        rgba=[1.0, 0.92, 0.14, 1.0],
+        contype=0,
+        conaffinity=0,
+        group=2,
+        mass=0.0,
+    )
+
+
+def _add_gear_board_fixture(spec: mujoco.MjSpec, fx: dict[str, Any]) -> None:
+    """Add gear assembly baseplate, chamfered steel target shaft, and rotating blue drive gear."""
+    name = str(fx["name"])
+    pos = [float(v) for v in fx["pos"]]
+    hs = [float(v) for v in fx["half_size"]]
+    top_z = float(fx.get("board_top_z", pos[2] + hs[2]))
+    shaft_r = float(fx.get("shaft_radius", 0.0060))
+    drive_x, drive_y = [float(v) for v in fx["drive_shaft_xy"]]
+    target_x, target_y = [float(v) for v in fx["target_shaft_xy"]]
+    num_teeth = int(fx.get("num_teeth", 8))
+
+    # Dark anodized baseplate (low friction so seated orange gear spins freely under mesh drive).
+    spec.worldbody.add_geom(
+        name=f"{name}_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=pos,
+        size=hs,
+        rgba=[0.16, 0.19, 0.24, 1.0],
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=3,
+        friction=[0.08, 0.002, 0.0001],
+    )
+    # Green visual target ring on the baseplate marking where orange_gear mounts.
+    for ri in range(12):
+        ang = ri * (2.0 * math.pi / 12.0)
+        spec.worldbody.add_geom(
+            name=f"{name}_target_ring_{ri}_vis",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[target_x + 0.044 * math.cos(ang), target_y + 0.044 * math.sin(ang), top_z + 0.0003],
+            quat=_quat_z(ang),
+            size=[0.0022, 0.0115, 0.0003],
+            rgba=[0.14, 0.80, 0.32, 1.0],
+            contype=0,
+            conaffinity=0,
+            group=2,
+        )
+    # Target shaft (chamfered vertical steel peg for peg-in-hole gear insertion).
+    shaft_hh = 0.013
+    spec.worldbody.add_geom(
+        name="target_shaft_col",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[target_x, target_y, top_z + shaft_hh],
+        size=[shaft_r, shaft_hh],
+        rgba=[0.76, 0.80, 0.85, 1.0],
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=3,
+        friction=[0.06, 0.002, 0.0001],
+    )
+    spec.worldbody.add_geom(
+        name="target_shaft_tip_col",
+        type=mujoco.mjtGeom.mjGEOM_SPHERE,
+        pos=[target_x, target_y, top_z + 2.0 * shaft_hh],
+        size=[shaft_r * 0.92],
+        rgba=[0.84, 0.88, 0.92, 1.0],
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=3,
+        friction=[0.05, 0.002, 0.0001],
+    )
+    # Visual drive shaft center pin.
+    spec.worldbody.add_geom(
+        name="drive_shaft_vis",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[drive_x, drive_y, top_z + 0.004],
+        size=[shaft_r, 0.004],
+        rgba=[0.76, 0.80, 0.85, 1.0],
+        contype=0,
+        conaffinity=0,
+        group=2,
+    )
+    # Rotating blue drive gear mounted on hinge joint at drive_shaft_xy.
+    drive_body = spec.worldbody.add_body(
+        name="drive_gear",
+        pos=[drive_x, drive_y, top_z + 0.009],
+    )
+    drive_body.add_joint(
+        name="drive_gear_spin",
+        type=mujoco.mjtJoint.mjJNT_HINGE,
+        axis=[0.0, 0.0, 1.0],
+        damping=0.03,
+        frictionloss=0.008,
+        armature=0.001,
+    )
+    _add_spur_gear_geoms(
+        drive_body,
+        "drive_gear",
+        num_teeth=num_teeth,
+        tooth_phase_rad=0.0,
+        rgba=[0.16, 0.48, 0.92, 1.0],
+        hub_rgba=[0.10, 0.34, 0.78, 1.0],
+        mass=0.11,
+        hollow_bore=False,
+        top_knob=True,
+    )
+
+
+def _add_marker_pen_geoms(body: Any, name: str, obj: dict[str, Any]) -> None:
+    """Build an upright whiteboard marker pen with flat-sided grasp collar and smooth felt sphere nib."""
+    radius, half_h = float(obj["size"][0]), float(obj["size"][1])
+    total_mass = float(obj["mass"])
+    # Main cylindrical barrel (ends 4 mm above tip so rounded nib contacts whiteboard smoothly).
+    body.add_geom(
+        name=f"{name}_geom",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[0.0, 0.0, 0.002],
+        size=[radius, half_h - 0.002],
+        rgba=obj["rgba"],
+        mass=total_mass * 0.55,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=4,
+        friction=[1.4, 0.02, 0.001],
+        solref=[0.005, 1.0],
+        solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    )
+    # Flat-sided white square grasp sleeve (24 mm x 24 mm x 36 mm) with condim=6 full flat-pad clamping.
+    body.add_geom(
+        name=f"{name}_grip_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[0.0, 0.0, 0.014],
+        size=[0.012, 0.012, 0.018],
+        rgba=[0.96, 0.97, 0.99, 1.0],
+        mass=total_mass * 0.35,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=6,
+        friction=[1.8, 0.05, 0.02],
+        solref=[0.005, 1.0],
+        solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    )
+    # Smooth low-friction rounded felt tip at bottom so pen glides smoothly without chattering.
+    body.add_geom(
+        name=f"{name}_nib_col",
+        type=mujoco.mjtGeom.mjGEOM_SPHERE,
+        pos=[0.0, 0.0, -half_h + 0.004],
+        size=[0.004],
+        rgba=[0.04, 0.24, 0.86, 1.0],
+        mass=total_mass * 0.10,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=3,
+        friction=[0.04, 0.002, 0.0001],
+        solref=[0.006, 1.0],
+        solimp=[0.90, 0.98, 0.002, 0.5, 2.0],
+    )
+    # Dark top cap visual cue.
+    body.add_geom(
+        name=f"{name}_cap_vis",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[0.0, 0.0, half_h - 0.0045],
+        size=[radius + 0.0007, 0.0055],
+        rgba=[0.10, 0.14, 0.22, 1.0],
+        contype=0,
+        conaffinity=0,
+        group=2,
+        mass=0.0,
+    )
+    body.add_site(
+        name=f"{name}_tip",
+        pos=[0.0, 0.0, -half_h],
+        size=[0.003],
+        rgba=[0.1, 0.4, 1.0, 0.8],
+        group=2,
+    )
+
+
+def _add_rubiks_layer_stickers(
+    layer_body: Any,
+    prefix: str,
+    *,
+    half_xy: float,
+    half_z: float,
+    cap_face: str | None = None,
+) -> None:
+    """Attach crisp 3x1 side stickers (Red/+X, Orange/-X, Blue/+Y, Green/-Y) and optional 3x3 top/bottom face."""
+    pitch = (2.0 * half_xy) / 3.0
+    st_xy = 0.40 * pitch
+    st_z = min(0.40 * pitch, half_z - 0.0014)
+    st_t = 0.0006
+    side_specs = (
+        ("red", [1.0, 0.0, 0.0], [0.88, 0.12, 0.12, 1.0]),
+        ("orange", [-1.0, 0.0, 0.0], [0.98, 0.46, 0.06, 1.0]),
+        ("blue", [0.0, 1.0, 0.0], [0.10, 0.34, 0.90, 1.0]),
+        ("green", [0.0, -1.0, 0.0], [0.10, 0.72, 0.24, 1.0]),
+    )
+    for cname, normal, rgba in side_specs:
+        nx, ny, _ = normal
+        for idx, off in enumerate((-pitch, 0.0, pitch)):
+            if nx != 0.0:
+                pos = [nx * (half_xy + st_t * 0.5), off, 0.0]
+                size = [st_t, st_xy, st_z]
+            else:
+                pos = [off, ny * (half_xy + st_t * 0.5), 0.0]
+                size = [st_xy, st_t, st_z]
+            layer_body.add_geom(
+                name=f"{prefix}_st_{cname}_{idx}_vis",
+                type=mujoco.mjtGeom.mjGEOM_BOX,
+                pos=pos,
+                size=size,
+                rgba=rgba,
+                contype=0,
+                conaffinity=0,
+                group=2,
+                mass=0.0,
+            )
+
+    if cap_face in ("top", "bottom"):
+        sign = 1.0 if cap_face == "top" else -1.0
+        cap_rgba = [0.97, 0.97, 0.98, 1.0] if cap_face == "top" else [0.98, 0.86, 0.10, 1.0]
+        for ix, ox in enumerate((-pitch, 0.0, pitch)):
+            for iy, oy in enumerate((-pitch, 0.0, pitch)):
+                layer_body.add_geom(
+                    name=f"{prefix}_cap_{ix}_{iy}_vis",
+                    type=mujoco.mjtGeom.mjGEOM_BOX,
+                    pos=[ox, oy, sign * (half_z + st_t * 0.5)],
+                    size=[st_xy, st_xy, st_t],
+                    rgba=cap_rgba,
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                    mass=0.0,
+                )
+
+
+def _add_rubiks_cube_subtrees(body: Any, name: str, obj: dict[str, Any]) -> None:
+    """Build a 60 mm 3x3x3 Rubik's Cube with real U-layer and D-layer hinge joints around middle core."""
+    half_xy = float(obj["size"][0])
+    layer_hz = float(obj["size"][2]) / 3.0  # 0.010 m per layer (total 60 mm)
+    total_mass = float(obj["mass"])
+    bezel_rgba = [0.07, 0.08, 0.09, 1.0]
+
+    # Middle core (E-layer).
+    body.add_geom(
+        name=f"{name}_geom",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[0.0, 0.0, 0.0],
+        size=[half_xy, half_xy, layer_hz - 0.0003],
+        rgba=bezel_rgba,
+        mass=total_mass * 0.44,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=6,
+        friction=[1.8, 0.04, 0.005],
+        solref=[0.005, 1.0],
+        solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    )
+    _add_rubiks_layer_stickers(body, f"{name}_e", half_xy=half_xy, half_z=layer_hz - 0.0003, cap_face=None)
+
+    # Top U-layer (white face) and Bottom D-layer (yellow face) on independent Z hinge joints.
+    for tag, z_off, cap_face in (("u", 2.0 * layer_hz, "top"), ("d", -2.0 * layer_hz, "bottom")):
+        layer = body.add_body(name=f"{name}_{tag}_layer", pos=[0.0, 0.0, z_off])
+        layer.add_joint(
+            name=f"{name}_{tag}_spin",
+            type=mujoco.mjtJoint.mjJNT_HINGE,
+            axis=[0.0, 0.0, 1.0],
+            range=[-3.6, 3.6],
+            damping=0.018,
+            frictionloss=0.018,
+            armature=0.0015,
+        )
+        layer.add_geom(
+            name=f"{name}_{tag}_layer_geom",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[0.0, 0.0, 0.0],
+            size=[half_xy - 0.0002, half_xy - 0.0002, layer_hz - 0.0003],
+            rgba=bezel_rgba,
+            mass=total_mass * 0.28,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=6,
+            friction=[1.8, 0.04, 0.005],
+            solref=[0.005, 1.0],
+            solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+        )
+        _add_rubiks_layer_stickers(
+            layer,
+            f"{name}_{tag}",
+            half_xy=half_xy - 0.0002,
+            half_z=layer_hz - 0.0003,
+            cap_face=cap_face,
+        )
+
+
 def _resolve_object_positions(
     preset: TaskPresetSpec,
     *,
@@ -956,6 +1727,11 @@ def _resolve_object_positions(
     placed: list[list[float]] = []
     placed_by_name: dict[str, list[float]] = {}
     for obj, base_pos in zip(preset.objects, base_positions, strict=True):
+        if obj.get("fixed_xy"):
+            chosen = list(base_pos)
+            placed.append(chosen)
+            placed_by_name[str(obj["name"])] = chosen
+            continue
         attached_to = obj.get("attached_to")
         if attached_to and str(attached_to) in placed_by_name:
             parent_pos = placed_by_name[str(attached_to)]
@@ -1308,8 +2084,43 @@ def build_xtrainer_spec(
         wrist_camera_optical_in_link6=right_wrist_opt,
     )
 
-    # Manipulable tabletop objects (freejoints).
+    # Manipulable tabletop objects (freejoints) and task fixtures.
     if include_objects:
+        for fx in preset.fixtures:
+            ftype = str(fx.get("type", "")).lower()
+            if ftype == "whiteboard":
+                _add_whiteboard_fixture(spec, fx)
+            elif ftype == "pen_holder":
+                _add_pen_holder_fixture(spec, fx)
+            elif ftype == "gear_board":
+                _add_gear_board_fixture(spec, fx)
+            elif ftype == "rubiks_pad":
+                pos = [float(v) for v in fx["pos"]]
+                radius = float(fx.get("radius", 0.025))
+                half_h = float(fx.get("half_height", 0.015))
+                spec.worldbody.add_geom(
+                    name=f"{fx['name']}_col",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=pos,
+                    size=[radius, half_h, 0.0],
+                    rgba=[0.16, 0.19, 0.24, 1.0],
+                    contype=1,
+                    conaffinity=1,
+                    group=2,
+                    condim=4,
+                    friction=[1.4, 0.02, 0.001],
+                )
+                spec.worldbody.add_geom(
+                    name=f"{fx['name']}_base_ring",
+                    type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[pos[0], pos[1], 0.0015],
+                    size=[radius + 0.006, 0.0015, 0.0],
+                    rgba=[0.24, 0.28, 0.35, 1.0],
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                )
+
         resolved_positions = _resolve_object_positions(
             preset,
             scene_seed=scene_seed,
@@ -1322,7 +2133,11 @@ def build_xtrainer_spec(
         for obj, pos in zip(preset.objects, resolved_positions, strict=True):
             kind = str(obj.get("kind", "")).lower()
             name = str(obj["name"])
-            body = spec.worldbody.add_body(name=name, pos=pos)
+            body = spec.worldbody.add_body(
+                name=name,
+                pos=pos,
+                quat=list(obj["quat"]) if obj.get("quat") is not None else [1.0, 0.0, 0.0, 0.0],
+            )
             body.add_freejoint(name=f"{name}_free")
 
             if kind == "water_bottle":
@@ -1534,6 +2349,28 @@ def build_xtrainer_spec(
                         group=2,
                         mass=0.0,
                     )
+                continue
+
+            if kind == "marker_pen":
+                _add_marker_pen_geoms(body, name, obj)
+                continue
+
+            if kind == "spur_gear":
+                _add_spur_gear_geoms(
+                    body,
+                    name,
+                    num_teeth=int(obj.get("num_teeth", 8)),
+                    tooth_phase_rad=float(obj.get("tooth_phase_rad", math.pi / 8.0)),
+                    rgba=list(obj["rgba"]),
+                    hub_rgba=[0.86, 0.34, 0.06, 1.0],
+                    mass=float(obj["mass"]),
+                    hollow_bore=True,
+                    top_knob=False,
+                )
+                continue
+
+            if kind == "rubiks_cube":
+                _add_rubiks_cube_subtrees(body, name, obj)
                 continue
 
             shape = str(obj.get("shape", "box")).lower()
