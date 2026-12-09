@@ -16,7 +16,11 @@ from uni_robot_agent.services.environment.snapshots import SnapshotStore
 from uni_robot_agent.services.hosting import HttpServer, create_app, serve
 
 from .adapter import DobotXTrainerAdapter, XTrainerSafetyConfig
-from .calibration import XTrainerCalibrationManifest, load_calibration_manifest
+from .calibration import (
+    XTrainerCalibrationManifest,
+    load_calibration_manifest,
+    load_default_calibration_manifest,
+)
 from .direct_adapter import DobotXTrainerDirectAdapter, XTrainerDirectSafetyConfig
 from .hardware import (
     DEFAULT_CONTROL_HZ,
@@ -301,6 +305,11 @@ def main() -> None:
         help="'device' serves DeviceEpisodeInfo (readonly/hybrid); 'direct' serves EpisodeInfo with FK/IK & collision preflight",
     )
     parser.add_argument("--execute", action="store_true", help="Explicitly allow enabling motors")
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Keep motors disabled (the default); accepted so the documented launch flags resolve",
+    )
     parser.add_argument("--fake-hardware", action="store_true", help="Use in-memory fake arms/grippers and synthetic cameras")
     parser.add_argument("--mujoco", action="store_true", help="Back the server with MuJoCo X-Trainer bottom-layer devices")
     parser.add_argument("--task-preset", default="pick_place_red_cube", help="MuJoCo task preset when --mujoco is set")
@@ -310,7 +319,16 @@ def main() -> None:
         default="reset",
         help="MuJoCo initial arm posture when --mujoco is set (default: 'reset' matching XTRAINER_RESET_POSE)",
     )
-    parser.add_argument("--calibration", type=Path, default=None, help="Path to JSON calibration manifest (direct mode)")
+    parser.add_argument(
+        "--calibration",
+        "--calibration-file",
+        type=Path,
+        default=None,
+        help=(
+            "Path to JSON calibration manifest (direct mode). When omitted, the bundled station "
+            "hand-eye manifest is used if present, otherwise the unverified CAD-nominal manifest."
+        ),
+    )
     parser.add_argument(
         "--allow-unverified-calibration",
         action="store_true",
@@ -357,6 +375,11 @@ def main() -> None:
     parser.add_argument("--max-episode-steps", type=int, default=1000)
     args = parser.parse_args()
 
+    if args.read_only and args.execute:
+        parser.error("--read-only conflicts with --execute")
+    if args.read_only:
+        args.execute = False
+
     if args.fake_hardware and args.mujoco:
         parser.error("Choose at most one of --fake-hardware and --mujoco")
 
@@ -391,7 +414,11 @@ def main() -> None:
         pace = True
 
     if args.mode == "direct":
-        cal_manifest = load_calibration_manifest(args.calibration) if args.calibration is not None else None
+        cal_manifest = (
+            load_calibration_manifest(args.calibration)
+            if args.calibration is not None
+            else load_default_calibration_manifest(station_id=args.robot_id)
+        )
         direct_safety = XTrainerDirectSafetyConfig(
             max_joint_delta_rad=args.max_joint_delta,
             max_step_pos_m=args.max_step_pos_m,
