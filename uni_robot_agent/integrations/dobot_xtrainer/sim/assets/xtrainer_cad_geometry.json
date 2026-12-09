@@ -1,0 +1,201 @@
+{
+  "source_assembly": "轻量版人形机器人项目平台Z-5.28",
+  "eva_mat": {
+    "min_xyz": [
+      -0.35,
+      -0.35,
+      -0.05
+    ],
+    "max_xyz": [
+      0.35,
+      0.35,
+      0.0
+    ]
+  },
+  "mounts": {
+    "right": [
+      0.05,
+      -0.53,
+      -0.04
+    ],
+    "left": [
+      0.05,
+      0.53,
+      -0.04
+    ]
+  },
+  "gripper": {
+    "flange_to_tip_m": 0.202,
+    "nominal_tcp_offset_m": 0.187,
+    "cad_open_half_stroke_m": 0.03704,
+    "jaw_thickness_m": 0.02599,
+    "jaw_y_half_m": 0.024
+  },
+  "top_camera": {
+    "pos": [
+      -0.48755,
+      0.0425,
+      0.91207
+    ],
+    "forward": [
+      0.66913,
+      0.0,
+      -0.74314
+    ],
+    "up": [
+      0.74314,
+      0.0,
+      0.66913
+    ],
+    "optical_target_z0": [
+      0.33369,
+      0.0425,
+      -0.0
+    ]
+  },
+  "wrist_camera": {
+    "pos_in_link6": [
+      -0.003,
+      0.0863,
+      0.04022
+    ],
+    "forward_in_link6": [
+      -0.0,
+      -0.01898,
+      0.99982
+    ],
+    "up_in_link6": [
+      -0.0,
+      -0.99982,
+      -0.01898
+    ]
+  },
+  "static_colliders": [
+    {
+      "name": "DTIGTR01-01-02-025V01横向型材",
+      "pos": [
+        -0.46,
+        0.0,
+        1.085
+      ],
+      "half_size": [
+        0.02,
+        0.66,
+        0.02
+      ]
+    },
+    {
+      "name": "DTIGTR01-01-02-024V01 立向型材",
+      "pos": [
+        -0.46,
+        0.68,
+        0.59
+      ],
+      "half_size": [
+        0.02,
+        0.02,
+        0.6
+      ]
+    },
+    {
+      "name": "DTIGTR01-01-02-024V01 立向型材",
+      "pos": [
+        -0.46,
+        -0.68,
+        0.59
+      ],
+      "half_size": [
+        0.02,
+        0.02,
+        0.6
+      ]
+    },
+    {
+      "name": "DTIGTR01-01-02-023V01 底部型材",
+      "pos": [
+        -0.385,
+        0.68,
+        -0.03
+      ],
+      "half_size": [
+        0.16,
+        0.02,
+        0.02
+      ]
+    },
+    {
+      "name": "DTIGTR01-01-02-023V01 底部型材",
+      "pos": [
+        -0.385,
+        -0.68,
+        -0.03
+      ],
+      "half_size": [
+        0.16,
+        0.02,
+        0.02
+      ]
+    },
+    {
+      "name": "control_box",
+      "pos": [
+        -0.2712,
+        -0.8757,
+        0.0692
+      ],
+      "half_size": [
+        0.1857,
+        0.09,
+        0.1732
+      ]
+    }
+  ],
+  "exported_meshes": {
+    "frame_silver": {
+      "file": "xtrainer/frame_silver.stl",
+      "faces": 32412,
+      "bytes": 1620684
+    },
+    "plates_dark": {
+      "file": "xtrainer/plates_dark.stl",
+      "faces": 16000,
+      "bytes": 800084
+    },
+    "eva_mat": {
+      "file": "xtrainer/eva_mat.stl",
+      "faces": 12,
+      "bytes": 684
+    },
+    "control_box": {
+      "file": "xtrainer/control_box.stl",
+      "faces": 12000,
+      "bytes": 600084
+    },
+    "master_arms": {
+      "file": "xtrainer/master_arms.stl",
+      "faces": 39427,
+      "bytes": 1971434
+    },
+    "accents": {
+      "file": "xtrainer/accents.stl",
+      "faces": 12552,
+      "bytes": 627684
+    },
+    "gripper_body": {
+      "file": "xtrainer/gripper_body.stl",
+      "faces": 16000,
+      "bytes": 800084
+    },
+    "gripper_finger_a": {
+      "file": "xtrainer/gripper_finger_a.stl",
+      "faces": 6000,
+      "bytes": 300084
+    },
+    "gripper_finger_b": {
+      "file": "xtrainer/gripper_finger_b.stl",
+      "faces": 6000,
+      "bytes": 300084
+    }
+  },
+  "total_bytes": 7020906
+}

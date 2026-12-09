@@ -81,8 +81,3 @@ eval_results/
 
 # Local reference material; excluded from the public project
 /archive/
-
-# Local user-provided X-Trainer STEP/CAD exports and machine-specific hand-eye calibration
-/uni_robot_agent/integrations/dobot_xtrainer/sim/assets/meshes/xtrainer/
-/uni_robot_agent/integrations/dobot_xtrainer/sim/assets/xtrainer_cad_geometry.json
-/uni_robot_agent/integrations/dobot_xtrainer/sim/assets/xtrainer_handeye_calibration.json
