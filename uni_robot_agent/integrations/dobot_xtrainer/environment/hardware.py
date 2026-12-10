@@ -416,6 +416,99 @@ class RealSenseCameraConfig:
     warmup_frames: int = 10
 
 
+class _PyRealSense2Camera:
+    """Lightweight pyrealsense2 RGB reader with background fresh-frame buffering."""
+
+    def __init__(self, *, serial_number_or_name: str, fps: int, width: int, height: int) -> None:
+        self.serial = str(serial_number_or_name)
+        self.fps = int(fps)
+        self.width = int(width)
+        self.height = int(height)
+        self._pipeline: Any | None = None
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._cond = threading.Condition()
+        self._latest_rgb: np.ndarray | None = None
+        self._latest_ts: float = 0.0
+        self._seq: int = 0
+        self._reader_error: BaseException | None = None
+
+    def connect(self) -> None:
+        if self._pipeline is not None:
+            return
+        try:
+            import pyrealsense2 as rs  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise ImportError("pyrealsense2 is required for RealSense cameras") from exc
+
+        pipeline = rs.pipeline()
+        config = rs.config()
+        config.enable_device(self.serial)
+        config.enable_stream(rs.stream.color, self.width, self.height, rs.format.rgb8, self.fps)
+        pipeline.start(config)
+        self._pipeline = pipeline
+        self._stop_event.clear()
+        self._reader_error = None
+        self._thread = threading.Thread(
+            target=self._reader_loop,
+            name=f"realsense-{self.serial}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _reader_loop(self) -> None:
+        assert self._pipeline is not None
+        while not self._stop_event.is_set():
+            try:
+                frames = self._pipeline.wait_for_frames(timeout_ms=5000)
+                color = frames.get_color_frame()
+                if not color:
+                    continue
+                rgb = np.asanyarray(color.get_data()).astype(np.uint8, copy=True)
+                with self._cond:
+                    self._latest_rgb = rgb
+                    self._latest_ts = time.monotonic()
+                    self._seq += 1
+                    self._reader_error = None
+                    self._cond.notify_all()
+            except Exception as exc:
+                if self._stop_event.is_set():
+                    break
+                with self._cond:
+                    self._reader_error = exc
+                time.sleep(0.05)
+
+    def read(self, *, timeout_s: float = 5.0) -> np.ndarray:
+        deadline = time.monotonic() + timeout_s
+        with self._cond:
+            target_seq = self._seq + 1
+            while self._seq < target_seq:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    if self._reader_error is not None:
+                        raise RuntimeError(f"RealSense {self.serial} read failed: {self._reader_error}") from self._reader_error
+                    raise TimeoutError(f"Timed out waiting for RealSense {self.serial} frame")
+                self._cond.wait(timeout=remaining)
+            assert self._latest_rgb is not None
+            return self._latest_rgb.copy()
+
+    def read_latest(self, *, max_age_ms: float = 100.0) -> np.ndarray:
+        max_age_s = max(0.0, float(max_age_ms) / 1000.0)
+        with self._cond:
+            if self._latest_rgb is not None and (time.monotonic() - self._latest_ts) <= max_age_s:
+                return self._latest_rgb.copy()
+        return self.read(timeout_s=max(1.0, max_age_s + 0.5))
+
+    def disconnect(self) -> None:
+        self._stop_event.set()
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=2.0)
+        pipeline, self._pipeline = self._pipeline, None
+        if pipeline is not None:
+            pipeline.stop()
+
+
 class RealSenseCamera:
     """Thin RealSense camera wrapper with delayed SDK import."""
 
@@ -430,18 +523,35 @@ class RealSenseCamera:
             return
         if self._camera_factory and self._camera_config_factory:
             cam_cls, cfg_cls = self._camera_factory, self._camera_config_factory
-        else:
-            from lerobot.cameras.realsense import RealSenseCamera as LeRobotRS, RealSenseCameraConfig as LeRobotRSConfig
-            cam_cls = self._camera_factory or LeRobotRS
-            cfg_cls = self._camera_config_factory or LeRobotRSConfig
-        cam = cam_cls(
-            cfg_cls(
-                serial_number_or_name=self.config.serial,
-                fps=self.config.fps,
-                width=self.config.width,
-                height=self.config.height,
+            cam = cam_cls(
+                cfg_cls(
+                    serial_number_or_name=self.config.serial,
+                    fps=self.config.fps,
+                    width=self.config.width,
+                    height=self.config.height,
+                )
             )
-        )
+        else:
+            try:
+                from lerobot.cameras.realsense import RealSenseCamera as LeRobotRS, RealSenseCameraConfig as LeRobotRSConfig
+
+                cam_cls = self._camera_factory or LeRobotRS
+                cfg_cls = self._camera_config_factory or LeRobotRSConfig
+                cam = cam_cls(
+                    cfg_cls(
+                        serial_number_or_name=self.config.serial,
+                        fps=self.config.fps,
+                        width=self.config.width,
+                        height=self.config.height,
+                    )
+                )
+            except ImportError:
+                cam = _PyRealSense2Camera(
+                    serial_number_or_name=self.config.serial,
+                    fps=self.config.fps,
+                    width=self.config.width,
+                    height=self.config.height,
+                )
         cam.connect()
         try:
             for _ in range(max(0, self.config.warmup_frames)):
