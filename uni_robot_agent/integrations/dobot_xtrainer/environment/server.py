@@ -190,6 +190,7 @@ def build_direct_service(
     max_episode_steps: int = 0,
     safety: XTrainerDirectSafetyConfig | None = None,
     pace: bool = True,
+    motion_execution: str = "stepwise",
     reset_on_start: bool = False,
     devices: dict | None = None,
 ) -> EnvironmentService:
@@ -216,6 +217,7 @@ def build_direct_service(
         max_episode_steps=max_episode_steps,
         safety=safety,
         pace=pace,
+        motion_execution=motion_execution,  # type: ignore[arg-type]
     )
     if isinstance(holder, dict):
         holder["adapter"] = adapter
@@ -257,6 +259,7 @@ def running_xtrainer_direct_server(
     max_episode_steps: int = 0,
     safety: XTrainerDirectSafetyConfig | None = None,
     pace: bool = False,
+    motion_execution: str = "stepwise",
     reset_on_start: bool = False,
     devices: dict | None = None,
     host: str = "127.0.0.1",
@@ -279,6 +282,7 @@ def running_xtrainer_direct_server(
         max_episode_steps=max_episode_steps,
         safety=safety,
         pace=pace,
+        motion_execution=motion_execution,
         reset_on_start=reset_on_start,
         devices=devices,
     )
@@ -378,6 +382,12 @@ def main() -> None:
         help="Maximum interpolation substeps per ServoJ ramp or smooth_reset (matches X-Trainer-Pi05-Lerobot)",
     )
     parser.add_argument(
+        "--motion-execution",
+        choices=("stepwise", "wholepath"),
+        default="stepwise",
+        help="Direct trajectory mode: stepwise (per-segment HTTP) or wholepath (continuous smooth ServoJ streaming)",
+    )
+    parser.add_argument(
         "--reset-on-start",
         action="store_true",
         help="Smoothly interpolate to XTRAINER_RESET_POSE on startup in direct --execute mode (matches X-Trainer-Pi05-Lerobot)",
@@ -458,6 +468,7 @@ def main() -> None:
             max_episode_steps=args.max_episode_steps,
             safety=direct_safety,
             pace=pace,
+            motion_execution=args.motion_execution,
             reset_on_start=args.reset_on_start,
             devices=devices,
         )

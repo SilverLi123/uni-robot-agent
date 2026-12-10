@@ -33,7 +33,7 @@ SERVER_MODULE = "uni_robot_agent.integrations.dobot_xtrainer.environment.server"
 PROFILE_IGNORED_SUFFIXES = {"example", "sample", "template"}
 
 ENV_CHOICES = ("fake", "sim", "real-remote", "real-local")
-SAFETY_CHOICES = ("readonly", "smoke", "steady")
+SAFETY_CHOICES = ("readonly", "smoke", "steady", "agile")
 EFFORT_CHOICES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_EFFORT_SUFFIXES = tuple(f"-{choice}" for choice in EFFORT_CHOICES)
 PROXY_ENV_KEYS = ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")
@@ -77,6 +77,22 @@ SAFETY_FLAGS: dict[str, tuple[str, ...]] = {
         "--max-step-pos-m",
         "0.05",
     ),
+    "agile": (
+        "--execute",
+        "--reset-on-start",
+        "--motion-execution",
+        "wholepath",
+        "--ramp-step",
+        "0.015",
+        "--ramp-max-steps",
+        "200",
+        "--max-joint-delta",
+        "0.45",
+        "--max-step-pos-m",
+        "0.08",
+        "--max-step-rot-rad",
+        "0.60",
+    ),
 }
 
 DEFAULT_TASKS: dict[str, str] = {
@@ -85,6 +101,7 @@ DEFAULT_TASKS: dict[str, str] = {
     "sim": "Pick up the red cube and place it inside the green target square, then withdraw the arm.",
     "smoke": "Move left arm 3cm up, close and reopen left gripper, then return to reset pose.",
     "steady": "Pick up the blue cuboid and place it inside the light blue bin without collisions.",
+    "agile": "Pick up the blue cuboid and place it inside the light blue bin without collisions.",
 }
 
 
@@ -114,6 +131,12 @@ class LaunchConfig:
     timeout_s: int
     attach_existing: bool
     output_root: Path
+    execution_mode: str | None = None
+    motion_execution: str | None = None
+    ramp_step: float | None = None
+    max_joint_delta: float | None = None
+    max_step_pos_m: float | None = None
+    max_step_rot_rad: float | None = None
 
 
 def mask_secret(value: str | None) -> str:
@@ -198,6 +221,15 @@ def default_task_for(env: str, safety: str) -> str:
     return DEFAULT_TASKS.get(safety, DEFAULT_TASKS["steady"])
 
 
+def _set_flag_value(flags: list[str], flag: str, value: str) -> None:
+    if flag in flags:
+        idx = flags.index(flag)
+        if idx + 1 < len(flags):
+            flags[idx + 1] = value
+            return
+    flags.extend([flag, value])
+
+
 def build_server_cmd(
     *,
     env: str,
@@ -207,6 +239,11 @@ def build_server_cmd(
     instruction: str,
     preset: str = "pick_place_red_cube",
     python_bin: str = ".venv/bin/python",
+    motion_execution: str | None = None,
+    ramp_step: float | None = None,
+    max_joint_delta: float | None = None,
+    max_step_pos_m: float | None = None,
+    max_step_rot_rad: float | None = None,
 ) -> list[str]:
     """Build the `environment.server` argv list for local or remote execution."""
     cmd = [python_bin, "-m", SERVER_MODULE, "--mode", "direct"]
@@ -217,10 +254,24 @@ def build_server_cmd(
 
     if env in ("fake", "sim") and safety != "readonly":
         # Non-physical sim/fake modes don't need slow physical ServoJ ramp bounds unless readonly.
-        cmd.append("--execute")
+        flags = ["--execute"]
+        if safety == "agile":
+            flags.extend(["--motion-execution", "wholepath", "--max-joint-delta", "0.45", "--max-step-pos-m", "0.08"])
     else:
-        cmd.extend(SAFETY_FLAGS[safety])
+        flags = list(SAFETY_FLAGS[safety])
 
+    if motion_execution is not None:
+        _set_flag_value(flags, "--motion-execution", motion_execution)
+    if ramp_step is not None:
+        _set_flag_value(flags, "--ramp-step", str(ramp_step))
+    if max_joint_delta is not None:
+        _set_flag_value(flags, "--max-joint-delta", str(max_joint_delta))
+    if max_step_pos_m is not None:
+        _set_flag_value(flags, "--max-step-pos-m", str(max_step_pos_m))
+    if max_step_rot_rad is not None:
+        _set_flag_value(flags, "--max-step-rot-rad", str(max_step_rot_rad))
+
+    cmd.extend(flags)
     cmd.extend(
         [
             "--host",
@@ -324,6 +375,8 @@ def build_agent_cmd_and_env(
 
     if cfg.max_turns > 0:
         cmd.extend(["--max-turns", str(cfg.max_turns)])
+    if cfg.execution_mode:
+        cmd.extend(["--execution-mode", cfg.execution_mode])
     if cfg.task:
         cmd.extend(["--instruction", cfg.task])
 
@@ -655,6 +708,7 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
                     ("readonly", "readonly  Cameras + joint telemetry only (motors disabled)"),
                     ("smoke", "smoke     Conservative low speed (ramp=0.005, max_pos=2.5cm)"),
                     ("steady", "steady    Standard tabletop speed (ramp=0.01, max_pos=5cm)"),
+                    ("agile", "agile     Smooth wholepath + parallel mode (ramp=0.015, max_joint_delta=0.45)"),
                 ],
                 default_idx=1,
             )
@@ -701,6 +755,19 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
     remote_repo_dir = _pick("DOBOT_REPO_DIR", args.remote_repo_dir)
     robot_id = _pick("ROBOT_ID", default="dobot-xtrainer-01") or "dobot-xtrainer-01"
 
+    def _pick_float(key: str, cli_val: float | None) -> float | None:
+        if cli_val is not None:
+            return float(cli_val)
+        raw = _pick(key)
+        return float(raw) if raw is not None else None
+
+    execution_mode = _pick("EXECUTION_MODE", args.execution_mode, "parallel" if safety == "agile" else None)
+    motion_execution = _pick("MOTION_EXECUTION", args.motion_execution)
+    ramp_step = _pick_float("RAMP_STEP", args.ramp_step)
+    max_joint_delta = _pick_float("MAX_JOINT_DELTA", args.max_joint_delta)
+    max_step_pos_m = _pick_float("MAX_STEP_POS_M", args.max_step_pos_m)
+    max_step_rot_rad = _pick_float("MAX_STEP_ROT_RAD", args.max_step_rot_rad)
+
     default_task = default_task_for(env, safety)
     task = _clean_setting(args.task)
     if interactive and not task:
@@ -733,6 +800,12 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
         timeout_s=int(args.timeout),
         attach_existing=attach_existing,
         output_root=DEFAULT_OUTPUT_ROOT,
+        execution_mode=execution_mode,
+        motion_execution=motion_execution,
+        ramp_step=ramp_step,
+        max_joint_delta=max_joint_delta,
+        max_step_pos_m=max_step_pos_m,
+        max_step_rot_rad=max_step_rot_rad,
     )
 
 
@@ -745,7 +818,13 @@ def _print_plan(
 ) -> None:
     print("\n--- Launch Plan ---")
     print(f"  env:       {cfg.env}" + (f" (preset={cfg.preset})" if cfg.env == "sim" else ""))
-    print(f"  safety:    {cfg.safety}")
+    extras = []
+    if cfg.execution_mode:
+        extras.append(f"exec={cfg.execution_mode}")
+    effective_motion = cfg.motion_execution or ("wholepath" if cfg.safety == "agile" else None)
+    if effective_motion:
+        extras.append(f"motion={effective_motion}")
+    print(f"  safety:    {cfg.safety}" + (f" ({', '.join(extras)})" if extras else ""))
     print(f"  profile:   {cfg.profile_name or '<shell env>'}")
     print(f"  backend:   {cfg.backend} | model={cfg.model} | effort={cfg.effort or '<default>'} | timeout={'unlimited' if cfg.timeout_s <= 0 else f'{cfg.timeout_s}s'}")
     if cfg.backend != "agy_cli":
@@ -792,6 +871,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--remote-repo-dir", default=None, help="Override DOBOT_REPO_DIR for `--env real-remote`")
     parser.add_argument("--max-turns", type=int, default=0, help="Max agent turns (0 = unlimited)")
     parser.add_argument("--timeout", type=int, default=0, help="Episode timeout seconds (0 = unlimited, default: 0)")
+    parser.add_argument("--execution-mode", choices=("parallel", "replanning"), default=None, help="Override tool executor mode")
+    parser.add_argument("--motion-execution", choices=("stepwise", "wholepath"), default=None, help="Override Direct trajectory mode")
+    parser.add_argument("--ramp-step", type=float, default=None, help="Override ServoJ ramp step (rad/tick)")
+    parser.add_argument("--max-joint-delta", type=float, default=None, help="Override max IK joint step (rad)")
+    parser.add_argument("--max-step-pos-m", type=float, default=None, help="Override max pose step displacement (m)")
+    parser.add_argument("--max-step-rot-rad", type=float, default=None, help="Override max pose step rotation (rad)")
     parser.add_argument("--attach-existing", action="store_true", help="Attach to an already running server.py")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved commands and exit without running")
     parser.add_argument("--validate", action="store_true", help="Run `uni-robot-agent --validate-config` offline")
@@ -858,6 +943,11 @@ def main(argv: list[str] | None = None) -> int:
             instruction=cfg.task,
             preset=cfg.preset,
             python_bin=".venv/bin/python",
+            motion_execution=cfg.motion_execution,
+            ramp_step=cfg.ramp_step,
+            max_joint_delta=cfg.max_joint_delta,
+            max_step_pos_m=cfg.max_step_pos_m,
+            max_step_rot_rad=cfg.max_step_rot_rad,
         )
         remote_shell = f"cd {shlex.quote(cfg.remote_repo_dir)} && {shlex.join(remote_server_cmd)}"
         remote_ssh_cmd = ["ssh", "-tt", "-o", "ServerAliveInterval=15", cfg.ssh_host, remote_shell]
@@ -872,6 +962,11 @@ def main(argv: list[str] | None = None) -> int:
             instruction=cfg.task,
             preset=cfg.preset,
             python_bin=resolve_local_python(),
+            motion_execution=cfg.motion_execution,
+            ramp_step=cfg.ramp_step,
+            max_joint_delta=cfg.max_joint_delta,
+            max_step_pos_m=cfg.max_step_pos_m,
+            max_step_rot_rad=cfg.max_step_rot_rad,
         )
         server_preview = shlex.join(local_server_cmd)
         remote_ssh_cmd = None

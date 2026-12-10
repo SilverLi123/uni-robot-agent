@@ -29,6 +29,7 @@ from uni_robot_agent.services.environment.contracts import (
     JointCommand,
     JointTarget,
     NativeCommand,
+    PathCommand,
     Pose,
     PoseCommand,
     RequestRejected,
@@ -43,6 +44,7 @@ _LOGGER = logging.getLogger(__name__)
 ARMS: tuple[str, str] = ("left", "right")
 JOINTS_PER_ARM: tuple[str, ...] = tuple(f"j{i}" for i in range(1, 7))
 CAMERA_NAMES: tuple[str, ...] = ("top", "left_wrist", "right_wrist")
+MOTION_EXECUTIONS: tuple[str, ...] = ("stepwise", "wholepath")
 _UNLIMITED_PROTOCOL_STEPS = 1_000_000
 NOVA2_JOINT_LIMITS: tuple[tuple[float, float], ...] = (
     (-6.28, 6.28),
@@ -64,7 +66,7 @@ class XTrainerDirectSafetyConfig:
     max_step_rot_rad: float = 0.35
     max_gripper_delta: float = 1.0
     joint_tracking_tolerance_rad: float = 0.25
-    gripper_update_threshold: float = 0.0
+    gripper_update_threshold: float = 1e-4
     # Reused from reference real driver X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/environment.py:
     # linearly interpolate physical ServoJ steps at 0.01 rad (~0.57 deg) per 33 Hz tick.
     ramp_step_rad: float = 0.01
@@ -117,6 +119,69 @@ def _orientation_distance_rad(q_a_wxyz: np.ndarray, q_b_wxyz: np.ndarray) -> flo
     return 2.0 * math.acos(float(np.clip(abs(np.dot(qa, qb)), 0.0, 1.0)))
 
 
+def _slerp_wxyz(q0_wxyz: np.ndarray, q1_wxyz: np.ndarray, t: float) -> np.ndarray:
+    """Shortest-arc unit quaternion spherical linear interpolation."""
+    q0 = np.asarray(q0_wxyz, dtype=np.float64)
+    q1 = np.asarray(q1_wxyz, dtype=np.float64)
+    q0 = q0 / np.linalg.norm(q0)
+    q1 = q1 / np.linalg.norm(q1)
+    dot = float(np.dot(q0, q1))
+    if dot < 0.0:
+        q1 = -q1
+        dot = -dot
+    alpha = float(np.clip(t, 0.0, 1.0))
+    if dot > 0.9995:
+        out = (1.0 - alpha) * q0 + alpha * q1
+        return out / np.linalg.norm(out)
+    theta0 = math.acos(float(np.clip(dot, -1.0, 1.0)))
+    sin_theta0 = math.sin(theta0)
+    theta = theta0 * alpha
+    sin_theta = math.sin(theta)
+    s0 = math.cos(theta) - dot * sin_theta / sin_theta0
+    s1 = sin_theta / sin_theta0
+    out = s0 * q0 + s1 * q1
+    return out / np.linalg.norm(out)
+
+
+def _scurve_tick_count(base_ticks: int, *, max_accel_ticks: int = 6) -> int:
+    """Pad base linear ticks with symmetric accel/decel budget so plateau <= ramp_step_rad."""
+    ticks = max(1, int(base_ticks))
+    if ticks <= 3:
+        return ticks
+    accel = min(max_accel_ticks, max(1, ticks // 2))
+    return ticks + accel
+
+
+def _scurve_alphas(substeps: int, *, max_accel_ticks: int = 6) -> list[float]:
+    """Normalized progress values in (0, 1] with cosine ease-in / plateau / cosine ease-out."""
+    n = max(1, int(substeps))
+    if n <= 3:
+        return [float(i) / float(n) for i in range(1, n + 1)]
+    accel = min(max_accel_ticks, n // 3)
+    if accel < 1:
+        return [float(i) / float(n) for i in range(1, n + 1)]
+    weights: list[float] = []
+    for k in range(n):
+        if k < accel:
+            w = 0.5 * (1.0 - math.cos(math.pi * (k + 0.5) / accel))
+        elif k >= n - accel:
+            idx = n - 1 - k
+            w = 0.5 * (1.0 - math.cos(math.pi * (idx + 0.5) / accel))
+        else:
+            w = 1.0
+        weights.append(w)
+    total = sum(weights)
+    if total <= 0.0:
+        return [float(i) / float(n) for i in range(1, n + 1)]
+    alphas: list[float] = []
+    acc = 0.0
+    for w in weights[:-1]:
+        acc += w
+        alphas.append(acc / total)
+    alphas.append(1.0)
+    return alphas
+
+
 class DobotXTrainerDirectAdapter:
     """EpisodeInfo (protocol 4) Direct control adapter over bottom-layer X-Trainer devices."""
 
@@ -141,9 +206,12 @@ class DobotXTrainerDirectAdapter:
         max_episode_steps: int = 0,
         safety: XTrainerDirectSafetyConfig | None = None,
         pace: bool = True,
+        motion_execution: Literal["stepwise", "wholepath"] = "stepwise",
     ) -> None:
         if depth_enabled and not calibration_enabled:
             raise ValueError("Disabling camera calibration requires depth_enabled=False")
+        if motion_execution not in MOTION_EXECUTIONS:
+            raise ValueError(f"motion_execution must be one of {MOTION_EXECUTIONS}, got {motion_execution!r}")
 
         self.calibration = calibration or default_cad_calibration_manifest(station_id=robot_id)
         if (
@@ -186,6 +254,7 @@ class DobotXTrainerDirectAdapter:
         self.safety = safety or XTrainerDirectSafetyConfig()
         self.workspace_bounds = self.safety.workspace_bounds or self.calibration.workspace_bounds
         self.pace = bool(pace)
+        self.motion_execution: Literal["stepwise", "wholepath"] = motion_execution
 
         # Advertise depth only on cameras that actually expose read_rgbd_calibrated().
         self._camera_has_depth: dict[str, bool] = {
@@ -220,6 +289,7 @@ class DobotXTrainerDirectAdapter:
         self._finish_request: dict[str, Any] | None = None
         self._last_capture_at = 0.0
         self._commanded_grippers: dict[str, float] = {"left": 1.0, "right": 1.0}
+        self._last_written_grippers: dict[str, float] = {}
         self._measured_joints: dict[str, np.ndarray] = {}
         self._measured_grippers: dict[str, float] = {}
 
@@ -233,6 +303,7 @@ class DobotXTrainerDirectAdapter:
             self._refresh_measured_state()
             for arm in ARMS:
                 self._commanded_grippers[arm] = float(self._measured_grippers[arm])
+                self._last_written_grippers[arm] = float(self._measured_grippers[arm])
             self.description = self._build_description()
         except BaseException:
             self.close()
@@ -356,8 +427,11 @@ class DobotXTrainerDirectAdapter:
         std_step = min(0.04, round(0.85 * step_cap, 4))
         if self.safety.max_joint_delta_rad <= 0.25:
             std_step = min(std_step, 0.025)
-        app_step = min(std_step, 0.020)
-        prec_step = min(app_step, 0.010)
+            app_step = min(std_step, 0.020)
+            prec_step = min(app_step, 0.010)
+        else:
+            app_step = min(std_step, 0.030)
+            prec_step = min(app_step, 0.015)
         return {
             "standard": {
                 "max_step_m": max(0.005, std_step),
@@ -419,6 +493,7 @@ class DobotXTrainerDirectAdapter:
                 "calibration_source": self.calibration.source,
                 "goal_region_search": True,
                 "scene_geometry": True,
+                "motion_execution": self.motion_execution,
                 "workspace_bounds": [list(self.workspace_bounds[0]), list(self.workspace_bounds[1])],
                 "motion_profiles": self._build_motion_profiles(),
                 "gripper_opening_models": {arm: dict(opening_model) for arm in ARMS},
@@ -520,7 +595,7 @@ class DobotXTrainerDirectAdapter:
             )
         return val
 
-    def _check_pose_bounds(self, arm: str, target_pose: Pose, cur_pose: Pose) -> str | None:
+    def _check_workspace_bounds(self, arm: str, target_pose: Pose) -> str | None:
         pos = np.asarray(target_pose.position, dtype=np.float64)
         lo = np.asarray(self.workspace_bounds[0], dtype=np.float64)
         hi = np.asarray(self.workspace_bounds[1], dtype=np.float64)
@@ -529,6 +604,13 @@ class DobotXTrainerDirectAdapter:
                 f"{arm} target position {np.round(pos, 4).tolist()} is outside workspace_bounds "
                 f"[{lo.tolist()}, {hi.tolist()}]"
             )
+        return None
+
+    def _check_pose_bounds(self, arm: str, target_pose: Pose, cur_pose: Pose) -> str | None:
+        ws_err = self._check_workspace_bounds(arm, target_pose)
+        if ws_err is not None:
+            return ws_err
+        pos = np.asarray(target_pose.position, dtype=np.float64)
         disp = float(np.linalg.norm(pos - np.asarray(cur_pose.position, dtype=np.float64)))
         if disp > self.safety.max_step_pos_m + 1e-9:
             return (
@@ -596,15 +678,27 @@ class DobotXTrainerDirectAdapter:
         q_sub: dict[str, np.ndarray],
         g_sub: dict[str, float],
         prev_g: dict[str, float],
+        *,
+        force_gripper_arms: set[str] | None = None,
     ) -> tuple[list[str], dict[str, str]]:
-        """Dispatch one concurrent ServoJ + gripper tick matching X-Trainer-Pi05-Lerobot."""
+        """Dispatch one concurrent ServoJ + conditional gripper tick matching X-Trainer-Pi05-Lerobot."""
         t0 = time.monotonic()
         futures: dict[str, Any] = {}
+        thresh = float(self.safety.gripper_update_threshold)
         for arm in ARMS:
             futures[f"{arm}_arm"] = self._pool.submit(self._arms_by_name[arm].move_joints, q_sub[arm])
-            if abs(g_sub[arm] - prev_g[arm]) >= self.safety.gripper_update_threshold:
+            last_written = self._last_written_grippers.get(arm)
+            should_write = (
+                (force_gripper_arms is not None and arm in force_gripper_arms)
+                or last_written is None
+                or (thresh == 0.0)
+                or abs(g_sub[arm] - prev_g[arm]) > thresh
+                or abs(g_sub[arm] - last_written) > thresh
+            )
+            if should_write:
                 futures[f"{arm}_gripper"] = self._pool.submit(self._grippers_by_name[arm].write, g_sub[arm])
                 self._commanded_grippers[arm] = g_sub[arm]
+                self._last_written_grippers[arm] = g_sub[arm]
 
         wait(list(futures.values()))
         succeeded: list[str] = []
@@ -622,55 +716,100 @@ class DobotXTrainerDirectAdapter:
                 time.sleep(remaining)
         return succeeded, errors
 
-    def _dispatch_targets(
+    @staticmethod
+    def _interp_waypoint_polyline(
+        waypoints: list[dict[str, np.ndarray]],
+        arc: list[float],
+        alpha: float,
+    ) -> dict[str, np.ndarray]:
+        if len(waypoints) == 1:
+            return {arm: waypoints[0][arm] for arm in ARMS}
+        total = arc[-1]
+        if total <= 1e-12:
+            return {arm: waypoints[-1][arm] for arm in ARMS}
+        target_s = float(np.clip(alpha, 0.0, 1.0)) * total
+        for idx in range(len(arc) - 1):
+            if target_s <= arc[idx + 1] + 1e-12 or idx == len(arc) - 2:
+                seg_len = arc[idx + 1] - arc[idx]
+                local_t = 1.0 if seg_len <= 1e-12 else (target_s - arc[idx]) / seg_len
+                local_t = float(np.clip(local_t, 0.0, 1.0))
+                return {
+                    arm: waypoints[idx][arm] + local_t * (waypoints[idx + 1][arm] - waypoints[idx][arm])
+                    for arm in ARMS
+                }
+        return {arm: waypoints[-1][arm] for arm in ARMS}
+
+    def _stream_waypoints(
         self,
-        targets: dict[str, dict[str, Any]],
+        waypoints: list[dict[str, np.ndarray]],
+        g_end: dict[str, float],
         cur_state: EnvironmentState,
+        *,
+        step_increment: int,
+        min_duration_s: float = 0.0,
         extra_diagnostics: dict[str, Any],
     ) -> StepReceipt:
-        q_start = {arm: self._measured_joints[arm].copy() for arm in ARMS}
-        q_end = {arm: np.asarray(targets[arm]["joints"], dtype=np.float64) for arm in ARMS}
-        g_end = {arm: float(targets[arm]["gripper"]) for arm in ARMS}
         g_start: dict[str, float] = {}
+        preload_arms: set[str] = set()
         for arm in ARMS:
             measured_g = float(self._measured_grippers[arm])
             commanded_g = float(self._commanded_grippers[arm])
             target_g = g_end[arm]
             if target_g > measured_g:
-                # Opening: start from actual finger width.
                 g_start[arm] = measured_g
             elif commanded_g <= target_g + 1e-6:
-                # Already commanding at or tighter than target (e.g., holding grasp preload): do not relax.
                 g_start[arm] = target_g
+                if target_g <= 0.05 and abs(target_g - measured_g) > 0.02:
+                    preload_arms.add(arm)
             else:
-                # Closing further: ramp smoothly from current position.
                 g_start[arm] = min(measured_g, commanded_g)
 
-        # Reuse X-Trainer-Pi05-Lerobot's proven ramp_step_rad (0.01 rad/tick at 33 Hz) on real hardware
-        # so Direct steps stream smoothly through ServoJ instead of jumping up to max_joint_delta_rad in 30 ms.
+        seg_count = max(1, len(waypoints) - 1)
+        arc = [0.0]
+        for idx in range(len(waypoints) - 1):
+            seg_d = max(float(np.max(np.abs(waypoints[idx + 1][arm] - waypoints[idx][arm]))) for arm in ARMS)
+            arc.append(arc[-1] + seg_d)
+        total_joint_arc = arc[-1]
+        is_multipoint = len(waypoints) > 2
+
         if self.physical_hardware:
-            max_joint_delta = max(float(np.max(np.abs(q_end[arm] - q_start[arm]))) for arm in ARMS)
-            max_grip_delta = max(abs(g_end[arm] - g_start[arm]) for arm in ARMS)
             joint_substeps = (
-                int(math.ceil((max_joint_delta - 1e-9) / self.safety.ramp_step_rad))
+                int(math.ceil((total_joint_arc - 1e-9) / self.safety.ramp_step_rad))
                 if self.safety.ramp_step_rad > 0.0
-                else 1
+                else seg_count
             )
+            max_grip_delta = max(abs(g_end[arm] - g_start[arm]) for arm in ARMS)
             grip_substeps = (
                 int(math.ceil((max_grip_delta - 1e-9) / self.safety.gripper_ramp_step))
                 if self.safety.gripper_ramp_step > 0.0
                 else 1
             )
-            substeps = min(max(1, joint_substeps, grip_substeps), int(self.safety.ramp_max_steps))
+            base_ticks = max(seg_count if is_multipoint else 1, joint_substeps, grip_substeps)
+            max_ticks = (
+                max(int(self.safety.ramp_max_steps) * seg_count, 1500)
+                if is_multipoint
+                else int(self.safety.ramp_max_steps)
+            )
+            if total_joint_arc > 1e-6:
+                substeps = min(_scurve_tick_count(base_ticks), max_ticks)
+                alphas = _scurve_alphas(substeps)
+            else:
+                substeps = min(base_ticks, max_ticks)
+                alphas = [float(i) / float(substeps) for i in range(1, substeps + 1)]
         else:
-            substeps = 1
+            substeps = seg_count if is_multipoint else 1
+            alphas = [float(i) / float(substeps) for i in range(1, substeps + 1)]
 
         prev_g = dict(g_start)
-        for sub_idx in range(1, substeps + 1):
-            alpha = 1.0 if substeps == 1 else (float(sub_idx) / float(substeps))
-            q_sub = {arm: q_start[arm] + alpha * (q_end[arm] - q_start[arm]) for arm in ARMS}
+        for sub_idx, alpha in enumerate(alphas, start=1):
+            q_sub = self._interp_waypoint_polyline(waypoints, arc, alpha)
             g_sub = {arm: g_start[arm] + alpha * (g_end[arm] - g_start[arm]) for arm in ARMS}
-            succeeded, errors = self._send_single_substep(q_sub, g_sub, prev_g)
+            succeeded, errors = self._send_single_substep(
+                q_sub,
+                g_sub,
+                prev_g,
+                force_gripper_arms=preload_arms if sub_idx == 1 else None,
+            )
             if errors:
                 if self.physical_hardware:
                     self._operator_recovery_required = True
@@ -679,7 +818,7 @@ class DobotXTrainerDirectAdapter:
                     post_state = self._state_from_cache()
                 except Exception:
                     post_state = cur_state
-                self._steps += 1
+                self._steps += max(1, int(step_increment))
                 return StepReceipt(
                     accepted=False,
                     state=post_state,
@@ -697,13 +836,51 @@ class DobotXTrainerDirectAdapter:
                 )
             prev_g = g_sub
 
-        self._steps += 1
+        if self.physical_hardware and self.pace and min_duration_s > 0.0 and self.control_frequency_hz > 0.0:
+            min_ticks = int(math.ceil(float(min_duration_s) * self.control_frequency_hz))
+            for _ in range(max(0, min_ticks - substeps)):
+                _, errors = self._send_single_substep(waypoints[-1], g_end, g_end)
+                if errors:
+                    self._operator_recovery_required = True
+                    try:
+                        self._refresh_measured_state()
+                        post_state = self._state_from_cache()
+                    except Exception:
+                        post_state = cur_state
+                    self._steps += max(1, int(step_increment))
+                    return StepReceipt(
+                        accepted=False,
+                        state=post_state,
+                        diagnostics={"reason": "hardware_step_failed", "errors": errors, **extra_diagnostics},
+                        execution_outcome="partial",
+                        stop_confirmed=False,
+                        requires_operator_recovery=True,
+                    )
+
+        self._steps += max(1, int(step_increment))
         self._refresh_measured_state()
         return StepReceipt(
             accepted=True,
             state=self._state_from_cache(),
             diagnostics={**extra_diagnostics, "ramp_substeps": substeps},
             stop_confirmed=True,
+        )
+
+    def _dispatch_targets(
+        self,
+        targets: dict[str, dict[str, Any]],
+        cur_state: EnvironmentState,
+        extra_diagnostics: dict[str, Any],
+    ) -> StepReceipt:
+        q_start = {arm: self._measured_joints[arm].copy() for arm in ARMS}
+        q_end = {arm: np.asarray(targets[arm]["joints"], dtype=np.float64) for arm in ARMS}
+        g_end = {arm: float(targets[arm]["gripper"]) for arm in ARMS}
+        return self._stream_waypoints(
+            [q_start, q_end],
+            g_end,
+            cur_state,
+            step_increment=1,
+            extra_diagnostics=extra_diagnostics,
         )
 
     def smooth_reset(
@@ -908,6 +1085,213 @@ class DobotXTrainerDirectAdapter:
     def step_native(self, command: NativeCommand) -> StepReceipt:
         del command
         raise RequestRejected("Dobot X-Trainer Direct does not accept opaque native actions")
+
+    def step_path(self, command: PathCommand) -> StepReceipt:
+        """Preflight a whole Cartesian or joint-hold path and stream S-curve ServoJ ticks."""
+        with self._lock:
+            self._require_active()
+            if self.motion_execution != "wholepath":
+                raise RequestRejected("This environment is configured for stepwise motion")
+            if set(command.arms) != set(ARMS):
+                raise RequestRejected("PathCommand must cover both 'left' and 'right' arms")
+
+            cur_state = self.read_state()
+            cur_q = {arm: np.asarray(cur_state.arms[arm].joints, dtype=np.float64) for arm in ARMS}
+            g_end: dict[str, float] = {}
+            for arm in ARMS:
+                cur_g = float(cur_state.arms[arm].gripper)
+                try:
+                    g_end[arm] = self._check_gripper_target(arm, float(command.arms[arm].gripper), cur_g)
+                except RequestRejected as exc:
+                    return StepReceipt(
+                        accepted=False,
+                        state=cur_state,
+                        diagnostics={"reason": "gripper_limit_rejected", "arm": arm, "message": str(exc)},
+                        execution_outcome="none",
+                        stop_confirmed=True,
+                    )
+
+            # Stationary / JointTarget-only path (grasp, release, hold).
+            if all(isinstance(command.arms[arm], JointTarget) for arm in ARMS):
+                q_targets: dict[str, np.ndarray] = {}
+                for arm in ARMS:
+                    jt = command.arms[arm]
+                    assert isinstance(jt, JointTarget)
+                    try:
+                        q_targets[arm] = self._check_joint_vector(arm, jt.joints, cur_q[arm], check_delta=True)
+                    except RequestRejected as exc:
+                        return StepReceipt(
+                            accepted=False,
+                            state=cur_state,
+                            diagnostics={"reason": "joint_limit_rejected", "arm": arm, "message": str(exc)},
+                            execution_outcome="none",
+                            stop_confirmed=True,
+                        )
+                ok_col, violations = self._kin.check_collision(q_targets["left"], q_targets["right"], self._kin_data)
+                if not ok_col:
+                    return StepReceipt(
+                        accepted=False,
+                        state=cur_state,
+                        diagnostics={
+                            "reason": "collision_rejected",
+                            "violations": violations,
+                            "message": f"Joint hold preflight collision: {', '.join(violations)}",
+                        },
+                        execution_outcome="none",
+                        stop_confirmed=True,
+                    )
+                return self._stream_waypoints(
+                    [cur_q, q_targets],
+                    g_end,
+                    cur_state,
+                    step_increment=1,
+                    min_duration_s=float(command.min_duration_s),
+                    extra_diagnostics={"execution": "wholepath", "reason": "completed", "hold_reports": {}},
+                )
+
+            # Cartesian whole-path move (one or both arms specify ArmCommand).
+            start_pos: dict[str, np.ndarray] = {}
+            start_quat: dict[str, np.ndarray] = {}
+            goal_pos: dict[str, np.ndarray] = {}
+            goal_quat: dict[str, np.ndarray] = {}
+            held_q: dict[str, np.ndarray] = {}
+            tcp_radius = max(0.05, float(self.calibration.gripper.nominal_tcp_offset_m))
+            seg_len_m = max(1e-4, float(command.segment_m))
+            requested_segs = 1
+
+            for arm in ARMS:
+                target = command.arms[arm]
+                if isinstance(target, JointTarget):
+                    try:
+                        held_q[arm] = self._check_joint_vector(arm, target.joints, cur_q[arm], check_delta=True)
+                    except RequestRejected as exc:
+                        return StepReceipt(
+                            accepted=False,
+                            state=cur_state,
+                            diagnostics={"reason": "joint_limit_rejected", "arm": arm, "message": str(exc)},
+                            execution_outcome="none",
+                            stop_confirmed=True,
+                        )
+                else:
+                    assert isinstance(target, ArmCommand)
+                    ws_err = self._check_workspace_bounds(arm, target.pose)
+                    if ws_err is not None:
+                        return StepReceipt(
+                            accepted=False,
+                            state=cur_state,
+                            diagnostics={"reason": "workspace_bounds_rejected", "arm": arm, "message": ws_err},
+                            execution_outcome="none",
+                            stop_confirmed=True,
+                        )
+                    p0 = np.asarray(cur_state.arms[arm].control_pose.position, dtype=np.float64)
+                    q0 = np.asarray(cur_state.arms[arm].control_pose.quaternion, dtype=np.float64)
+                    p1 = np.asarray(target.pose.position, dtype=np.float64)
+                    q1 = np.asarray(target.pose.quaternion, dtype=np.float64)
+                    start_pos[arm], start_quat[arm] = p0, q0
+                    goal_pos[arm], goal_quat[arm] = p1, q1
+                    disp_m = float(np.linalg.norm(p1 - p0))
+                    rot_rad = _orientation_distance_rad(q0, q1)
+                    equiv_m = max(disp_m, rot_rad * tcp_radius)
+                    requested_segs = max(requested_segs, int(math.ceil(equiv_m / seg_len_m)))
+
+            plan_segs = min(int(command.max_segments), requested_segs)
+            waypoints: list[dict[str, np.ndarray]] = [{arm: cur_q[arm].copy() for arm in ARMS}]
+            prefix = False
+            prefix_reason: str | None = None
+            prefix_details: dict[str, Any] | None = None
+
+            for seg_idx in range(1, plan_segs + 1):
+                frac = float(seg_idx) / float(requested_segs)
+                q_seg: dict[str, np.ndarray] = {}
+                seg_fail: tuple[str, str | None, str, dict[str, Any]] | None = None
+                for arm in ARMS:
+                    if arm in held_q:
+                        q_seg[arm] = held_q[arm]
+                        continue
+                    p_k = (1.0 - frac) * start_pos[arm] + frac * goal_pos[arm]
+                    quat_k = _slerp_wxyz(start_quat[arm], goal_quat[arm], frac)
+                    pose_k = Pose(position=p_k.tolist(), quaternion=quat_k.tolist())
+                    ws_err = self._check_workspace_bounds(arm, pose_k)
+                    if ws_err is not None:
+                        seg_fail = ("workspace_bounds_rejected", arm, ws_err, {})
+                        break
+                    ik = self._kin.solve_ik(
+                        arm,
+                        pose_k.position,
+                        pose_k.quaternion,
+                        waypoints[-1][arm],
+                        mode="native",
+                        max_joint_delta_rad=self.safety.max_joint_delta_rad,
+                    )
+                    if not ik["accepted"]:
+                        seg_fail = (
+                            str(ik["reason"]),
+                            arm,
+                            str(ik["message"]),
+                            {
+                                "position_error_m": ik["position_error_m"],
+                                "rotation_error_rad": ik["rotation_error_rad"],
+                            },
+                        )
+                        break
+                    q_seg[arm] = np.asarray(ik["joints"], dtype=np.float64)
+
+                if seg_fail is None:
+                    ok_col, violations = self._kin.check_collision(q_seg["left"], q_seg["right"], self._kin_data)
+                    if not ok_col:
+                        seg_fail = (
+                            "collision_rejected",
+                            None,
+                            f"Whole-path collision at segment {seg_idx}/{requested_segs}: {', '.join(violations)}",
+                            {"violations": violations},
+                        )
+
+                if seg_fail is not None:
+                    fail_reason, fail_arm, fail_msg, fail_extra = seg_fail
+                    if len(waypoints) == 1:
+                        diag: dict[str, Any] = {"reason": fail_reason, "message": fail_msg, **fail_extra}
+                        if fail_arm is not None:
+                            diag["arm"] = fail_arm
+                        return StepReceipt(
+                            accepted=False,
+                            state=cur_state,
+                            diagnostics=diag,
+                            execution_outcome="none",
+                            stop_confirmed=True,
+                        )
+                    prefix = True
+                    prefix_reason = fail_reason
+                    prefix_details = {"segment": seg_idx, "message": fail_msg, **fail_extra}
+                    if fail_arm is not None:
+                        prefix_details["arm"] = fail_arm
+                    break
+
+                waypoints.append(q_seg)
+
+            if not prefix and plan_segs < requested_segs:
+                prefix = True
+                prefix_reason = "max_segments"
+                prefix_details = {"planned_segments": plan_segs, "requested_segments": requested_segs}
+
+            executed_segs = max(1, len(waypoints) - 1)
+            extra: dict[str, Any] = {
+                "execution": "wholepath",
+                "reason": "reachable_prefix" if prefix else "completed",
+                "hold_reports": {},
+                "segments_executed": executed_segs,
+                "requested_segments": requested_segs,
+            }
+            if prefix:
+                extra["prefix_reason"] = prefix_reason
+                extra["prefix_details"] = prefix_details
+            return self._stream_waypoints(
+                waypoints,
+                g_end,
+                cur_state,
+                step_increment=executed_segs,
+                min_duration_s=float(command.min_duration_s),
+                extra_diagnostics=extra,
+            )
 
     def preview_joints(self, commands: list[JointCommand]) -> dict[str, Any]:
         with self._lock:
