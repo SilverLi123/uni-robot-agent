@@ -61,12 +61,13 @@ class XTrainerDirectSafetyConfig:
     max_joint_delta_rad: float = 0.15
     max_step_pos_m: float = 0.05
     max_step_rot_rad: float = 0.35
-    max_gripper_delta: float = 0.5
+    max_gripper_delta: float = 1.0
     joint_tracking_tolerance_rad: float = 0.25
     gripper_update_threshold: float = 0.0
     # Reused from reference real driver X-Trainer-Pi05-Lerobot/deploy/xtrainer/real/environment.py:
     # linearly interpolate physical ServoJ steps at 0.01 rad (~0.57 deg) per 33 Hz tick.
     ramp_step_rad: float = 0.01
+    gripper_ramp_step: float = 0.1
     ramp_max_steps: int = 100
     wrist_j6_max_offset_from_reset_rad: float = 1.92
     workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
@@ -87,6 +88,8 @@ class XTrainerDirectSafetyConfig:
             raise ValueError("gripper_update_threshold must be finite and >= 0")
         if not math.isfinite(float(self.ramp_step_rad)) or self.ramp_step_rad < 0.0:
             raise ValueError("ramp_step_rad must be finite and >= 0")
+        if not math.isfinite(float(self.gripper_ramp_step)) or self.gripper_ramp_step < 0.0:
+            raise ValueError("gripper_ramp_step must be finite and >= 0")
         if int(self.ramp_max_steps) < 1:
             raise ValueError("ramp_max_steps must be >= 1")
 
@@ -619,18 +622,39 @@ class DobotXTrainerDirectAdapter:
         extra_diagnostics: dict[str, Any],
     ) -> StepReceipt:
         q_start = {arm: self._measured_joints[arm].copy() for arm in ARMS}
-        g_start = {arm: float(self._measured_grippers[arm]) for arm in ARMS}
         q_end = {arm: np.asarray(targets[arm]["joints"], dtype=np.float64) for arm in ARMS}
         g_end = {arm: float(targets[arm]["gripper"]) for arm in ARMS}
+        g_start: dict[str, float] = {}
+        for arm in ARMS:
+            measured_g = float(self._measured_grippers[arm])
+            commanded_g = float(self._commanded_grippers[arm])
+            target_g = g_end[arm]
+            if target_g > measured_g:
+                # Opening: start from actual finger width.
+                g_start[arm] = measured_g
+            elif commanded_g <= target_g + 1e-6:
+                # Already commanding at or tighter than target (e.g., holding grasp preload): do not relax.
+                g_start[arm] = target_g
+            else:
+                # Closing further: ramp smoothly from current position.
+                g_start[arm] = min(measured_g, commanded_g)
 
         # Reuse X-Trainer-Pi05-Lerobot's proven ramp_step_rad (0.01 rad/tick at 33 Hz) on real hardware
         # so Direct steps stream smoothly through ServoJ instead of jumping up to max_joint_delta_rad in 30 ms.
-        if self.physical_hardware and self.safety.ramp_step_rad > 0.0:
+        if self.physical_hardware:
             max_joint_delta = max(float(np.max(np.abs(q_end[arm] - q_start[arm]))) for arm in ARMS)
-            substeps = min(
-                max(1, int(math.ceil((max_joint_delta - 1e-9) / self.safety.ramp_step_rad))),
-                int(self.safety.ramp_max_steps),
+            max_grip_delta = max(abs(g_end[arm] - g_start[arm]) for arm in ARMS)
+            joint_substeps = (
+                int(math.ceil((max_joint_delta - 1e-9) / self.safety.ramp_step_rad))
+                if self.safety.ramp_step_rad > 0.0
+                else 1
             )
+            grip_substeps = (
+                int(math.ceil((max_grip_delta - 1e-9) / self.safety.gripper_ramp_step))
+                if self.safety.gripper_ramp_step > 0.0
+                else 1
+            )
+            substeps = min(max(1, joint_substeps, grip_substeps), int(self.safety.ramp_max_steps))
         else:
             substeps = 1
 

@@ -190,6 +190,7 @@ def build_direct_service(
     max_episode_steps: int = 400,
     safety: XTrainerDirectSafetyConfig | None = None,
     pace: bool = True,
+    reset_on_start: bool = False,
     devices: dict | None = None,
 ) -> EnvironmentService:
     root = Path(output_dir).resolve()
@@ -219,6 +220,8 @@ def build_direct_service(
     if isinstance(holder, dict):
         holder["adapter"] = adapter
     try:
+        if reset_on_start and execute:
+            adapter.smooth_reset(XTRAINER_RESET_POSE)
         info = EpisodeInfo(
             episode_id=episode_id,
             task=instruction,
@@ -254,6 +257,7 @@ def running_xtrainer_direct_server(
     max_episode_steps: int = 400,
     safety: XTrainerDirectSafetyConfig | None = None,
     pace: bool = False,
+    reset_on_start: bool = False,
     devices: dict | None = None,
     host: str = "127.0.0.1",
     port: int = 0,
@@ -275,6 +279,7 @@ def running_xtrainer_direct_server(
         max_episode_steps=max_episode_steps,
         safety=safety,
         pace=pace,
+        reset_on_start=reset_on_start,
         devices=devices,
     )
     app = create_app(build_router(service), on_close=service.close)
@@ -354,7 +359,12 @@ def main() -> None:
     parser.add_argument("--max-joint-delta", type=float, default=0.15)
     parser.add_argument("--max-step-pos-m", type=float, default=0.05)
     parser.add_argument("--max-step-rot-rad", type=float, default=0.35)
-    parser.add_argument("--max-gripper-delta", type=float, default=0.5)
+    parser.add_argument(
+        "--max-gripper-delta",
+        type=float,
+        default=None,
+        help="Max normalized gripper delta per step (default: 1.0 in direct mode with smooth ramping, 0.5 in device mode)",
+    )
     parser.add_argument(
         "--ramp-step",
         type=float,
@@ -419,11 +429,12 @@ def main() -> None:
             if args.calibration is not None
             else load_default_calibration_manifest(station_id=args.robot_id)
         )
+        max_gripper_delta = 1.0 if args.max_gripper_delta is None else args.max_gripper_delta
         direct_safety = XTrainerDirectSafetyConfig(
             max_joint_delta_rad=args.max_joint_delta,
             max_step_pos_m=args.max_step_pos_m,
             max_step_rot_rad=args.max_step_rot_rad,
-            max_gripper_delta=args.max_gripper_delta,
+            max_gripper_delta=max_gripper_delta,
             ramp_step_rad=args.ramp_step,
             ramp_max_steps=args.ramp_max_steps,
         )
@@ -442,14 +453,14 @@ def main() -> None:
             max_episode_steps=args.max_episode_steps,
             safety=direct_safety,
             pace=pace,
+            reset_on_start=args.reset_on_start,
             devices=devices,
         )
-        if args.reset_on_start and args.execute:
-            service.backend.smooth_reset(XTRAINER_RESET_POSE)
     else:
+        max_gripper_delta = 0.5 if args.max_gripper_delta is None else args.max_gripper_delta
         safety = XTrainerSafetyConfig(
             max_joint_delta_rad=args.max_joint_delta,
-            max_gripper_delta=args.max_gripper_delta,
+            max_gripper_delta=max_gripper_delta,
         )
         service = build_service(
             args.output_dir,
