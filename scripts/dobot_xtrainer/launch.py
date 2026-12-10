@@ -237,6 +237,7 @@ def build_server_cmd(
     port: int,
     output_dir: str,
     instruction: str,
+    robot_id: str | None = None,
     preset: str = "pick_place_red_cube",
     python_bin: str = ".venv/bin/python",
     motion_execution: str | None = None,
@@ -256,7 +257,18 @@ def build_server_cmd(
         # Non-physical sim/fake modes don't need slow physical ServoJ ramp bounds unless readonly.
         flags = ["--execute"]
         if safety == "agile":
-            flags.extend(["--motion-execution", "wholepath", "--max-joint-delta", "0.45", "--max-step-pos-m", "0.08"])
+            flags.extend(
+                [
+                    "--motion-execution",
+                    "wholepath",
+                    "--max-joint-delta",
+                    "0.45",
+                    "--max-step-pos-m",
+                    "0.08",
+                    "--max-step-rot-rad",
+                    "0.60",
+                ]
+            )
     else:
         flags = list(SAFETY_FLAGS[safety])
 
@@ -272,6 +284,8 @@ def build_server_cmd(
         _set_flag_value(flags, "--max-step-rot-rad", str(max_step_rot_rad))
 
     cmd.extend(flags)
+    if robot_id:
+        cmd.extend(["--robot-id", robot_id])
     cmd.extend(
         [
             "--host",
@@ -700,7 +714,15 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
                 [(p, p) for p in MUJOCO_PRESETS],
                 default_idx=1,
             )
-            safety = "steady"
+            safety = _prompt_choice(
+                "   Select simulation motion/safety tier:",
+                [
+                    ("steady", "steady    Standard stepwise control (default)"),
+                    ("agile", "agile     Smooth wholepath + parallel mode (max_joint_delta=0.45, max_pos=8cm)"),
+                    ("readonly", "readonly  Cameras + joint telemetry only (motors disabled)"),
+                ],
+                default_idx=1,
+            )
         elif env in ("real-remote", "real-local"):
             safety = _prompt_choice(
                 "2) Select hardware safety tier:",
@@ -941,6 +963,7 @@ def main(argv: list[str] | None = None) -> int:
             port=cfg.port,
             output_dir=server_out_dir,
             instruction=cfg.task,
+            robot_id=cfg.robot_id,
             preset=cfg.preset,
             python_bin=".venv/bin/python",
             motion_execution=cfg.motion_execution,
@@ -960,6 +983,7 @@ def main(argv: list[str] | None = None) -> int:
             port=cfg.port,
             output_dir=server_out_dir,
             instruction=cfg.task,
+            robot_id=cfg.robot_id,
             preset=cfg.preset,
             python_bin=resolve_local_python(),
             motion_execution=cfg.motion_execution,
