@@ -13,6 +13,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime
 import http.client
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,7 @@ ENV_CHOICES = ("fake", "sim", "real-remote", "real-local")
 SAFETY_CHOICES = ("readonly", "smoke", "steady")
 EFFORT_CHOICES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_EFFORT_SUFFIXES = tuple(f"-{choice}" for choice in EFFORT_CHOICES)
+PROXY_ENV_KEYS = ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")
 
 MUJOCO_PRESETS = (
     "pick_place_red_cube",
@@ -239,6 +241,45 @@ def _has_effort_suffix(model: str) -> bool:
     return any(lowered.endswith(suffix) for suffix in MODEL_EFFORT_SUFFIXES)
 
 
+def sanitize_proxy_env(
+    env: dict[str, str],
+    *,
+    has_socksio: bool | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """Normalize GNOME/desktop `socks://` proxy variables that break httpx."""
+    cleaned = dict(env)
+    changes: list[str] = []
+    socksio_available = (
+        importlib.util.find_spec("socksio") is not None if has_socksio is None else bool(has_socksio)
+    )
+    has_http_proxy = any(
+        cleaned.get(k, "").strip().lower().startswith(("http://", "https://"))
+        for k in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")
+    )
+
+    for key in PROXY_ENV_KEYS:
+        raw = cleaned.get(key)
+        if not raw:
+            continue
+        val = raw.strip()
+        lower = val.lower()
+        if lower.startswith("socks://"):
+            if key in ("ALL_PROXY", "all_proxy") and has_http_proxy:
+                cleaned.pop(key, None)
+                changes.append(f"unset {key} (socks:// ignored; HTTP(S) proxy active)")
+            elif socksio_available:
+                cleaned[key] = "socks5://" + val[len("socks://") :]
+                changes.append(f"rewrote {key} (socks:// -> socks5://)")
+            else:
+                cleaned.pop(key, None)
+                changes.append(f"unset {key} (socks:// unsupported without socksio)")
+        elif lower.startswith(("socks5://", "socks5h://")) and not socksio_available:
+            cleaned.pop(key, None)
+            changes.append(f"unset {key} (socks5 unsupported without socksio)")
+
+    return cleaned, changes
+
+
 def build_agent_cmd_and_env(
     cfg: LaunchConfig,
     *,
@@ -249,7 +290,7 @@ def build_agent_cmd_and_env(
     """Build the `uni-robot-agent run` command and isolated child environment."""
     tool_profile = "readonly" if cfg.safety == "readonly" else "direct"
     env_url = f"http://127.0.0.1:{cfg.port}"
-    child_env = dict(base_env if base_env is not None else os.environ)
+    child_env, _ = sanitize_proxy_env(dict(base_env if base_env is not None else os.environ))
     child_env["UNI_ROBOT_AGENT_ENV_URL"] = env_url
 
     cmd = [
@@ -850,7 +891,10 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     agent_cmd, agent_env = build_agent_cmd_and_env(cfg, validate_only=args.validate)
+    _, proxy_notes = sanitize_proxy_env(dict(os.environ))
     _print_plan(cfg, server_preview=server_preview, tunnel_cmd=tunnel_cmd, agent_cmd=agent_cmd)
+    if proxy_notes:
+        print(f"  proxy_fix: {'; '.join(proxy_notes)}")
 
     if args.dry_run:
         return 0
