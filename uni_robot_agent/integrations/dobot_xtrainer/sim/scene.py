@@ -661,6 +661,18 @@ def mujoco_camera_pose_from_optical(t_parent_from_optical: np.ndarray) -> tuple[
     return t[:3, 3].tolist(), quat.tolist()
 
 
+def _apply_calibrated_camera_intrinsics(cam: Any, cal_cam: Any) -> None:
+    """Configure MuJoCo camera resolution/focal_pixel/principal_pixel from manifest intrinsic_K."""
+    k = cal_cam.intrinsic_array()
+    height, width = int(cal_cam.height), int(cal_cam.width)
+    fx, fy = float(k[0, 0]), float(k[1, 1])
+    cx, cy = float(k[0, 2]), float(k[1, 2])
+    cam.resolution = [width, height]
+    cam.sensor_size = [width * 1e-5, height * 1e-5]
+    cam.focal_pixel = [fx, fy]
+    cam.principal_pixel = [0.5 * (width - 1.0) - cx, 0.5 * (height - 1.0) - cy]
+
+
 def _add_nova2_arm_subtree(
     spec: mujoco.MjSpec,
     parent_frame: mujoco.MjsFrame,
@@ -670,6 +682,7 @@ def _add_nova2_arm_subtree(
     nominal_tcp_offset_m: float = NOMINAL_TCP_OFFSET_M,
     flange_to_tip_m: float = FLANGE_TO_TIP_M,
     wrist_camera_optical_in_link6: np.ndarray | None = None,
+    wrist_camera_calibration: Any | None = None,
 ) -> dict[str, str]:
     """Build a single Dobot Nova 2 arm + CAD slave parallel-jaw gripper on parent_frame."""
     arm_key = "left" if prefix.startswith("left") else "right"
@@ -838,12 +851,15 @@ def _add_nova2_arm_subtree(
     cam_pos = np.array(wrist_cfg.get("pos_in_link6", [-0.003, 0.0863, 0.04022]), dtype=np.float64)
     if wrist_camera_optical_in_link6 is not None:
         cal_pos, cal_quat = mujoco_camera_pose_from_optical(wrist_camera_optical_in_link6)
-        link6.add_camera(
+        cam = link6.add_camera(
             name=f"{prefix}wrist",
             pos=cal_pos,
             quat=cal_quat,
-            fovy=CAMERA_FOVY_DEG,
         )
+        if wrist_camera_calibration is not None:
+            _apply_calibrated_camera_intrinsics(cam, wrist_camera_calibration)
+        else:
+            cam.fovy = CAMERA_FOVY_DEG
     else:
         cam_fwd = np.array(wrist_cfg.get("forward_in_link6", [0.0, -0.01898, 0.99982]), dtype=np.float64)
         cam_up = np.array(wrist_cfg.get("up_in_link6", [0.0, -0.99982, -0.01898]), dtype=np.float64)
@@ -2001,12 +2017,12 @@ def build_xtrainer_spec(
     # Overhead RealSense D405 camera on the gantry ("top"): prefer station hand-eye calibration when present.
     if cal_manifest is not None and "top" in cal_manifest.cameras:
         top_pos, top_quat = mujoco_camera_pose_from_optical(cal_manifest.cameras["top"].transform_array())
-        spec.worldbody.add_camera(
+        top_cam = spec.worldbody.add_camera(
             name="top",
             pos=top_pos,
             quat=top_quat,
-            fovy=CAMERA_FOVY_DEG,
         )
+        _apply_calibrated_camera_intrinsics(top_cam, cal_manifest.cameras["top"])
     else:
         top_cfg = CAD_GEOMETRY.get("top_camera", {})
         top_eye = np.array(top_cfg.get("pos", [-0.48755, 0.0425, 0.91207]), dtype=np.float64)
@@ -2073,6 +2089,7 @@ def build_xtrainer_spec(
         nominal_tcp_offset_m=resolved_tcp,
         flange_to_tip_m=resolved_tip,
         wrist_camera_optical_in_link6=left_wrist_opt,
+        wrist_camera_calibration=cal_manifest.cameras.get("left_wrist") if cal_manifest is not None else None,
     )
     _add_nova2_arm_subtree(
         spec,
@@ -2082,6 +2099,7 @@ def build_xtrainer_spec(
         nominal_tcp_offset_m=resolved_tcp,
         flange_to_tip_m=resolved_tip,
         wrist_camera_optical_in_link6=right_wrist_opt,
+        wrist_camera_calibration=cal_manifest.cameras.get("right_wrist") if cal_manifest is not None else None,
     )
 
     # Manipulable tabletop objects (freejoints) and task fixtures.

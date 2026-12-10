@@ -46,13 +46,27 @@ def orientation_distance_rad(q_a_wxyz: np.ndarray, q_b_wxyz: np.ndarray) -> floa
 
 
 def camera_intrinsics(model: mujoco.MjModel, camera_name: str, width: int = IMAGE_WIDTH, height: int = IMAGE_HEIGHT) -> np.ndarray:
-    """Compute exact 3x3 OpenCV pinhole matrix K from MuJoCo camera vertical FOV."""
-    fovy_deg = float(model.cam(camera_name).fovy[0])
-    fovy_rad = math.radians(fovy_deg)
-    fy = 0.5 * float(height) / math.tan(0.5 * fovy_rad)
-    fx = fy
-    cx = 0.5 * (float(width) - 1.0)
-    cy = 0.5 * (float(height) - 1.0)
+    """Compute exact 3x3 OpenCV pinhole matrix K from MuJoCo camera intrinsics or vertical FOV."""
+    cam_id = int(model.cam(camera_name).id)
+    sensorsize = np.asarray(model.cam_sensorsize[cam_id], dtype=np.float64)
+    intrinsic = np.asarray(model.cam_intrinsic[cam_id], dtype=np.float64)
+    if (
+        float(sensorsize[0]) > 0.0
+        and float(sensorsize[1]) > 0.0
+        and float(intrinsic[0]) > 0.0
+        and float(intrinsic[1]) > 0.0
+    ):
+        fx = float(intrinsic[0]) * float(width) / float(sensorsize[0])
+        fy = float(intrinsic[1]) * float(height) / float(sensorsize[1])
+        cx = 0.5 * (float(width) - 1.0) - float(intrinsic[2]) * float(width) / float(sensorsize[0])
+        cy = 0.5 * (float(height) - 1.0) - float(intrinsic[3]) * float(height) / float(sensorsize[1])
+    else:
+        fovy_deg = float(model.cam(camera_name).fovy[0])
+        fovy_rad = math.radians(fovy_deg)
+        fy = 0.5 * float(height) / math.tan(0.5 * fovy_rad)
+        fx = fy
+        cx = 0.5 * (float(width) - 1.0)
+        cy = 0.5 * (float(height) - 1.0)
     return np.array(
         [
             [fx, 0.0, cx],

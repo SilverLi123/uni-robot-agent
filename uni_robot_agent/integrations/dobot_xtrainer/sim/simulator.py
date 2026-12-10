@@ -655,7 +655,7 @@ class DobotXTrainerMuJoCoSimulator:
                     {
                         "status": "valid",
                         "source": cal_source,
-                        "fovy_deg": CAMERA_FOVY_DEG,
+                        "fovy_deg": float(self.model.cam(name).fovy[0]),
                         "pixel_coordinates": "row_col_center",
                     }
                     if include_calibration
