@@ -54,7 +54,7 @@ class DobotXTrainerAdapter:
         execute: bool = False,
         physical_hardware: bool = True,
         control_frequency_hz: float = DEFAULT_CONTROL_HZ,
-        max_episode_steps: int = 1000,
+        max_episode_steps: int = 0,
         safety: XTrainerSafetyConfig | None = None,
         pace: bool = True,
     ) -> None:
@@ -200,7 +200,7 @@ class DobotXTrainerAdapter:
                 "execute": self.execute,
                 "physical_hardware": self.physical_hardware,
                 "control_frequency_hz": self.control_frequency_hz,
-                "max_episode_steps": self.max_episode_steps,
+                "max_episode_steps": self.max_episode_steps if self._has_step_limit else None,
                 "action_binding": "dobot_xtrainer_joint",
             },
         )
@@ -244,6 +244,10 @@ class DobotXTrainerAdapter:
                 "right_gripper": self._measured["right_gripper"]["joint_positions"]["opening"],
             }
 
+    @property
+    def _has_step_limit(self) -> bool:
+        return self.max_episode_steps > 0
+
     def read_state(self) -> DeviceState:
         with self._lock:
             return DeviceState(
@@ -251,13 +255,13 @@ class DobotXTrainerAdapter:
                 state_version=self._steps,
                 completed_commands=self._steps,
                 measured_at=self._measured_at,
-                ended=self._finished or self._steps >= self.max_episode_steps,
+                ended=self._finished or (self._has_step_limit and self._steps >= self.max_episode_steps),
                 metadata={"execute": self.execute, "physical_hardware": self.physical_hardware},
             )
 
     def validate_device(self, command: Any) -> None:
         with self._lock:
-            if self._closed or self._finished or self._steps >= self.max_episode_steps:
+            if self._closed or self._finished or (self._has_step_limit and self._steps >= self.max_episode_steps):
                 raise RequestRejected("Dobot X-Trainer episode has ended or reached its step limit")
             if not self.execute:
                 raise RequestRejected("Dobot X-Trainer is observation-only (--execute not set); motion refused")

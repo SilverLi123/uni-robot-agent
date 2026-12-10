@@ -747,7 +747,7 @@ def _print_plan(
     print(f"  env:       {cfg.env}" + (f" (preset={cfg.preset})" if cfg.env == "sim" else ""))
     print(f"  safety:    {cfg.safety}")
     print(f"  profile:   {cfg.profile_name or '<shell env>'}")
-    print(f"  backend:   {cfg.backend} | model={cfg.model} | effort={cfg.effort or '<default>'}")
+    print(f"  backend:   {cfg.backend} | model={cfg.model} | effort={cfg.effort or '<default>'} | timeout={'unlimited' if cfg.timeout_s <= 0 else f'{cfg.timeout_s}s'}")
     if cfg.backend != "agy_cli":
         print(
             f"  provider:  url={cfg.provider_url or '<unset>'} | "
@@ -791,7 +791,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ssh-host", default=None, help="Override DOBOT_SSH_HOST for `--env real-remote`")
     parser.add_argument("--remote-repo-dir", default=None, help="Override DOBOT_REPO_DIR for `--env real-remote`")
     parser.add_argument("--max-turns", type=int, default=0, help="Max agent turns (0 = unlimited)")
-    parser.add_argument("--timeout", type=int, default=600, help="Episode timeout seconds (default: 600)")
+    parser.add_argument("--timeout", type=int, default=0, help="Episode timeout seconds (0 = unlimited, default: 0)")
     parser.add_argument("--attach-existing", action="store_true", help="Attach to an already running server.py")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved commands and exit without running")
     parser.add_argument("--validate", action="store_true", help="Run `uni-robot-agent --validate-config` offline")

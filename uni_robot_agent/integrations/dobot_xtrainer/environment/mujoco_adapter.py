@@ -37,6 +37,7 @@ from ..sim.simulator import CAMERA_NAMES, CameraPerturbationConfig, DobotXTraine
 
 _LOGGER = logging.getLogger(__name__)
 _ARM_LIMITS = {arm: np.asarray(XTRAINER_ARM_JOINT_LIMITS[arm], dtype=np.float64) for arm in ARMS}
+_UNLIMITED_PROTOCOL_STEPS = 1_000_000
 
 
 def _grasp_site_description(arm: str) -> str:
@@ -75,7 +76,7 @@ class DobotXTrainerMuJoCoAdapter:
         depth_enabled: bool = False,
         calibration_enabled: bool = True,
         control_frequency_hz: float = 33.0,
-        max_episode_steps: int = 400,
+        max_episode_steps: int = 0,
         max_joint_delta_rad: float = 0.55,
         fault_on_step: int | None = None,
         scene_seed: int | None = None,
@@ -155,7 +156,7 @@ class DobotXTrainerMuJoCoAdapter:
                 for name in CAMERA_NAMES
             ],
             control_frequency_hz=self.control_frequency_hz,
-            max_episode_steps=self.max_episode_steps,
+            max_episode_steps=self.max_episode_steps if self._has_step_limit else _UNLIMITED_PROTOCOL_STEPS,
             action_binding="dobot_xtrainer_joint",
             metadata={
                 "robot_id": self.robot_id,
@@ -190,8 +191,12 @@ class DobotXTrainerMuJoCoAdapter:
         )
 
     @property
+    def _has_step_limit(self) -> bool:
+        return self.max_episode_steps > 0
+
+    @property
     def ended(self) -> bool:
-        return self._finished or self._steps >= self.max_episode_steps
+        return self._finished or (self._has_step_limit and self._steps >= self.max_episode_steps)
 
     def _require_active(self) -> None:
         if self._closed or self.ended:
@@ -223,7 +228,9 @@ class DobotXTrainerMuJoCoAdapter:
                 metadata={
                     "execute": self.execute,
                     "physical_hardware": False,
-                    "remaining_steps": max(0, self.max_episode_steps - self._steps),
+                    "remaining_steps": (
+                        max(0, self.max_episode_steps - self._steps) if self._has_step_limit else None
+                    ),
                 },
             )
 
@@ -488,7 +495,7 @@ class DobotXTrainerMuJoCoAdapter:
             now = max(time.time(), self._last_capture_at + 1e-6)
             self._last_capture_at = now
             state = self.read_state()
-            truncated = self._steps >= self.max_episode_steps and not self._finished
+            truncated = self._has_step_limit and self._steps >= self.max_episode_steps and not self._finished
             return CapturedObservation(
                 episode_id=self.episode_id,
                 state_version=state.state_version,
@@ -513,7 +520,7 @@ class DobotXTrainerMuJoCoAdapter:
                     "reason": reason,
                     "finish_request": self._finish_request,
                     "steps": self._steps,
-                    "step_limit": self.max_episode_steps,
+                    "step_limit": self.max_episode_steps if self._has_step_limit else None,
                     "stop_reason": reason,
                     "simulator": "mujoco",
                 }

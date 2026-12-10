@@ -85,7 +85,7 @@ def build_service(
     execute: bool = False,
     physical_hardware: bool = True,
     control_frequency_hz: float = DEFAULT_CONTROL_HZ,
-    max_episode_steps: int = 1000,
+    max_episode_steps: int = 0,
     safety: XTrainerSafetyConfig | None = None,
     pace: bool = True,
     devices: dict | None = None,
@@ -139,7 +139,7 @@ def running_xtrainer_server(
     execute: bool = False,
     physical_hardware: bool = False,
     control_frequency_hz: float = DEFAULT_CONTROL_HZ,
-    max_episode_steps: int = 1000,
+    max_episode_steps: int = 0,
     safety: XTrainerSafetyConfig | None = None,
     pace: bool = False,
     devices: dict | None = None,
@@ -187,7 +187,7 @@ def build_direct_service(
     calibration_enabled: bool = True,
     camera_calibration_source: str = "manifest",
     control_frequency_hz: float = DEFAULT_CONTROL_HZ,
-    max_episode_steps: int = 400,
+    max_episode_steps: int = 0,
     safety: XTrainerDirectSafetyConfig | None = None,
     pace: bool = True,
     reset_on_start: bool = False,
@@ -254,7 +254,7 @@ def running_xtrainer_direct_server(
     calibration_enabled: bool = True,
     camera_calibration_source: str = "manifest",
     control_frequency_hz: float = DEFAULT_CONTROL_HZ,
-    max_episode_steps: int = 400,
+    max_episode_steps: int = 0,
     safety: XTrainerDirectSafetyConfig | None = None,
     pace: bool = False,
     reset_on_start: bool = False,
@@ -382,7 +382,12 @@ def main() -> None:
         action="store_true",
         help="Smoothly interpolate to XTRAINER_RESET_POSE on startup in direct --execute mode (matches X-Trainer-Pi05-Lerobot)",
     )
-    parser.add_argument("--max-episode-steps", type=int, default=1000)
+    parser.add_argument(
+        "--max-episode-steps",
+        type=int,
+        default=0,
+        help="Max episode steps (0 = unlimited, default: 0)",
+    )
     args = parser.parse_args()
 
     if args.read_only and args.execute:

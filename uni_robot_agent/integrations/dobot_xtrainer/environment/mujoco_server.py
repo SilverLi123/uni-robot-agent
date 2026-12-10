@@ -31,7 +31,7 @@ def build_mujoco_service(
     depth_enabled: bool = False,
     calibration_enabled: bool = True,
     control_frequency_hz: float = 33.0,
-    max_episode_steps: int = 400,
+    max_episode_steps: int = 0,
     max_joint_delta_rad: float = 0.55,
     fault_on_step: int | None = None,
     scene_seed: int | None = None,
@@ -98,7 +98,7 @@ def running_mujoco_xtrainer_server(
     depth_enabled: bool = False,
     calibration_enabled: bool = True,
     control_frequency_hz: float = 33.0,
-    max_episode_steps: int = 400,
+    max_episode_steps: int = 0,
     max_joint_delta_rad: float = 0.55,
     fault_on_step: int | None = None,
     scene_seed: int | None = None,
@@ -162,7 +162,12 @@ def main() -> None:
     )
     parser.add_argument("--no-calibration", action="store_true", help="Disable camera intrinsics/extrinsics")
     parser.add_argument("--control-hz", type=float, default=33.0)
-    parser.add_argument("--max-episode-steps", type=int, default=400)
+    parser.add_argument(
+        "--max-episode-steps",
+        type=int,
+        default=0,
+        help="Max episode steps (0 = unlimited, default: 0)",
+    )
     parser.add_argument("--max-joint-delta", type=float, default=0.55)
     parser.add_argument("--fault-on-step", type=int, default=None, help="Inject one recoverable partial fault on step N")
     parser.add_argument("--scene-seed", type=int, default=None, help="Deterministic seed for tabletop object randomization")

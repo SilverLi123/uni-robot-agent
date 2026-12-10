@@ -43,6 +43,7 @@ _LOGGER = logging.getLogger(__name__)
 ARMS: tuple[str, str] = ("left", "right")
 JOINTS_PER_ARM: tuple[str, ...] = tuple(f"j{i}" for i in range(1, 7))
 CAMERA_NAMES: tuple[str, ...] = ("top", "left_wrist", "right_wrist")
+_UNLIMITED_PROTOCOL_STEPS = 1_000_000
 NOVA2_JOINT_LIMITS: tuple[tuple[float, float], ...] = (
     (-6.28, 6.28),
     (-3.14, 3.14),
@@ -137,7 +138,7 @@ class DobotXTrainerDirectAdapter:
         calibration_enabled: bool = True,
         camera_calibration_source: Literal["manifest", "device"] = "manifest",
         control_frequency_hz: float = DEFAULT_CONTROL_HZ,
-        max_episode_steps: int = 400,
+        max_episode_steps: int = 0,
         safety: XTrainerDirectSafetyConfig | None = None,
         pace: bool = True,
     ) -> None:
@@ -407,7 +408,7 @@ class DobotXTrainerDirectAdapter:
                 for name in CAMERA_NAMES
             ],
             control_frequency_hz=self.control_frequency_hz,
-            max_episode_steps=self.max_episode_steps,
+            max_episode_steps=self.max_episode_steps if self._has_step_limit else _UNLIMITED_PROTOCOL_STEPS,
             action_binding="dobot_xtrainer_joint",
             metadata={
                 "robot_id": self.robot_id,
@@ -425,8 +426,12 @@ class DobotXTrainerDirectAdapter:
         )
 
     @property
+    def _has_step_limit(self) -> bool:
+        return self.max_episode_steps > 0
+
+    @property
     def ended(self) -> bool:
-        return self._finished or self._steps >= self.max_episode_steps
+        return self._finished or (self._has_step_limit and self._steps >= self.max_episode_steps)
 
     def _require_active(self) -> None:
         if self._closed or self.ended:
@@ -465,7 +470,9 @@ class DobotXTrainerDirectAdapter:
             metadata={
                 "execute": self.execute,
                 "physical_hardware": self.physical_hardware,
-                "remaining_steps": max(0, self.max_episode_steps - self._steps),
+                "remaining_steps": (
+                    max(0, self.max_episode_steps - self._steps) if self._has_step_limit else None
+                ),
                 "arms_enabled": bool(self._enabled_arms),
             },
         )
@@ -1008,7 +1015,7 @@ class DobotXTrainerDirectAdapter:
 
             now = max(time.time(), self._last_capture_at + 1e-6)
             self._last_capture_at = now
-            truncated = self._steps >= self.max_episode_steps and not self._finished
+            truncated = self._has_step_limit and self._steps >= self.max_episode_steps and not self._finished
             return CapturedObservation(
                 episode_id=self.episode_id,
                 state_version=state.state_version,
@@ -1033,7 +1040,7 @@ class DobotXTrainerDirectAdapter:
                     "reason": reason,
                     "finish_request": self._finish_request,
                     "steps": self._steps,
-                    "step_limit": self.max_episode_steps,
+                    "step_limit": self.max_episode_steps if self._has_step_limit else None,
                     "stop_reason": reason,
                     "physical_hardware": self.physical_hardware,
                     "calibration_station_id": self.calibration.station_id,
