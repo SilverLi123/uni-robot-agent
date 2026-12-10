@@ -26,11 +26,12 @@ SIM_SYSTEM_RULES = """{env_header}
 
 Localization & Manipulation Workflow:
 1. Call capture_scene first to obtain fresh snapshot_id and camera images.
-2. {locate_guidance}
-3. Choose the nearer arm (y > 0 -> left; y < 0 -> right). Move first to a safe pre-grasp height (~z = 0.12 m above the cube center) with gripper open (0.095 m or 1.0), then descend linearly to grasp height (~z = 0.028..0.034 m for a 5 cm tabletop cube resting on z = 0.0), call grasp (which closes the jaws onto the cube), verify grasp in observations, lift cleanly (~z = 0.14 m), transport over the target zone center, lower carefully (~z = 0.032..0.036 m), call release, and withdraw upward.
-4. For hybrid_direct, actor_act dispatches 14-DOF joint+gripper chunks on active_groups from ["left", "right"].
-5. If an action reports a replan requirement (reason='replan_required' or execution stopped), call capture_scene to re-observe the current state before planning the next move.
-6. Verify object placement visually before calling finish with status='success'."""
+2. Read dobot_xtrainer/index.md (via read_skill) early for verified camera-to-world axis mappings, dual-arm wrist-camera/Link5 clearance rules, and Direct step-budget guidance.
+3. {locate_guidance}
+4. Choose the nearer arm (y > 0 -> left; y < 0 -> right). Move first to a safe pre-grasp height (~z = 0.12 m above the cube center) with gripper open (0.095 m or 1.0), then descend linearly to grasp height (~z = 0.028..0.034 m for a 5 cm tabletop cube resting on z = 0.0), call grasp (which closes the jaws onto the cube), verify grasp in observations, lift cleanly (~z = 0.14 m), transport over the target zone center, lower carefully (~z = 0.032..0.036 m), call release, and withdraw upward.
+5. For hybrid_direct, actor_act dispatches 14-DOF joint+gripper chunks on active_groups from ["left", "right"].
+6. If an action reports a replan requirement (reason='replan_required' or execution stopped), call capture_scene to re-observe the current state before planning the next move.
+7. Verify object placement visually before calling finish with status='success'."""
 
 
 @register_prompt_builder("dobot_xtrainer")

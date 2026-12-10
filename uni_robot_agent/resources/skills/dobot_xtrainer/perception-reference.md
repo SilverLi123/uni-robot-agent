@@ -1,0 +1,37 @@
+---
+name: dobot-xtrainer-perception-reference
+description: Dobot X-Trainer world frame, top and wrist camera image-to-world axis mappings, and pure RGB triangulation workflow.
+---
+
+# Dobot X-Trainer camera & perception reference
+
+Use this reference to translate pixels across `top`, `left_wrist`, and
+`right_wrist` into world coordinates without wasting early turns deriving camera
+orientations from scratch.
+
+## World coordinate frame
+
+- Work surface: flat tabletop at `z = 0.0 m`.
+- Arm mounts: `left` arm mounted at `y = +0.53 m` (`y > 0`), `right` arm mounted at `y = -0.53 m` (`y < 0`).
+- Horizontal axes: `+X` points toward the robot base / operator side (bottom of `top` view); `-X` points across the table away from the bases (top of `top` view). `+Y` points toward the `left` arm base; `-Y` points toward the `right` arm base.
+
+## Verified camera-to-world axis mappings
+
+From the station hand-eye calibration at `XTRAINER_RESET_POSE`:
+
+- **`top` camera** (gantry overhead near `[-0.45, +0.06, +0.91] m`, tilted ~26.5 deg forward looking down):
+  - **`+col` (image right) ≈ world `+Y`**: the `left` arm appears on the **right** side of `top`; the `right` arm appears on the **left** side.
+  - **`+row` (image down) ≈ world `+X`**: bottom of `top` is closer to the robot bases (`+X`); top of `top` is farther across the table (`-X`).
+- **`left_wrist` at reset (`yaw = 0`)**:
+  - Camera origin sits ~6.8 cm inward toward `-Y` and ~14.4 cm above `left_grasp_site`.
+  - `+col` ≈ world `-X`; `+row` ≈ world `+Y`.
+- **`right_wrist` at reset (`yaw = pi`)**:
+  - Camera origin sits ~6.7 cm inward toward `+Y` and ~14.0 cm above `right_grasp_site`.
+  - `+col` ≈ world `+X`; `+row` ≈ world `-Y`.
+
+## Pure RGB localization (`has_depth=false`)
+
+- `locate(method="triangulate")` takes `[row, col]` zero-based integer coordinates matching `snapshot_id` (`row` first, `col` second); pinhole projection yields `(u, v) = (col, row)`. Do **not** call `locate(method="pixels")` when `has_depth=false`.
+- Pair `top` with the nearer wrist camera on distinct, high-contrast features (e.g., object corners, rim edges, or center marks) visible in both views of the same snapshot.
+- If `geometry.valid=false` (e.g., `reprojection_errors_px > 3.0`), inspect the returned `triangulate_*` overlay markers to see which view is slightly off, refine the pixel correspondence—or move the wrist camera closer for a cleaner angle/baseline—and retry. Do not immediately give up after one mismatch.
+- Never call `finish(status="success")` unless the task physically succeeded and was verified in current observations; use `status="failure"` or `status="give_up"` if the task cannot be completed.
