@@ -329,13 +329,14 @@ class XTrainerKinematics:
         rot_tol_rad: float,
         live_data: mujoco.MjData,
     ) -> dict[str, Any]:
-        """Try small candidate offsets within 80% of goal tolerances to find a collision-free reachable pose."""
-        del rot_tol_rad
+        """Try small candidate offsets within goal position and orientation tolerances to find a collision-free pose."""
         q0 = np.asarray(q_init, dtype=np.float64)
         other = "right" if arm == "left" else "left"
         q_other = np.array([live_data.qpos[adr] for adr in self._qpos_adr[other]], dtype=np.float64)
 
-        radius = 0.75 * float(pos_tol_m)
+        pos_limit_m = 0.98 * max(0.0, float(pos_tol_m))
+        rot_limit_rad = 0.98 * max(0.0, float(rot_tol_rad))
+        radius = 0.75 * max(0.0, float(pos_tol_m))
         offsets = [
             np.array([0.0, 0.0, 0.0]),
             np.array([0.0, 0.0, radius]),
@@ -345,19 +346,30 @@ class XTrainerKinematics:
             np.array([0.0, -radius, 0.0]),
         ]
         base_pos = np.asarray(goal_pos, dtype=np.float64)
+        base_quat = np.asarray(goal_quat_wxyz, dtype=np.float64)
         for off in offsets:
             cand_pos = base_pos + off
             res = self.solve_ik(arm, cand_pos, goal_quat_wxyz, q0, mode="native", max_joint_delta_rad=1.0)
             if not res["accepted"]:
                 continue
+            fk_pose = self.fk(arm, res["joints"])
+            pos_err_m = float(np.linalg.norm(np.asarray(fk_pose["position"], dtype=np.float64) - base_pos))
+            rot_err_rad = float(
+                orientation_distance_rad(np.asarray(fk_pose["quaternion_wxyz"], dtype=np.float64), base_quat)
+            )
+            if pos_err_m > pos_limit_m or rot_err_rad > rot_limit_rad:
+                continue
             q_left = res["joints"] if arm == "left" else q_other
             q_right = res["joints"] if arm == "right" else q_other
             ok, _ = self.check_collision(q_left, q_right, live_data)
             if ok:
-                fk_pose = self.fk(arm, res["joints"])
                 return {
                     "found": True,
                     "pose": {"position": fk_pose["position"], "quaternion": fk_pose["quaternion_wxyz"]},
-                    "diagnostics": {"offset_m": off.tolist(), "position_error_m": res["position_error_m"]},
+                    "diagnostics": {
+                        "offset_m": off.tolist(),
+                        "position_error_m": pos_err_m,
+                        "orientation_error_rad": rot_err_rad,
+                    },
                 }
         return {"found": False, "pose": None, "diagnostics": {"reason": "no_collision_free_candidate"}}
