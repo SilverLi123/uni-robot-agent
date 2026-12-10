@@ -4,6 +4,46 @@
 
 ---
 
+## 0. 快速启动器（推荐，1 个终端搞定全流程）
+
+如果不想每次手动开 3 个终端并记住长命令，可以直接使用 [launch.py](scripts/dobot_xtrainer/launch.py)（支持**终端交互问答 + 一行快捷命令 + 历史 `--replay` 回放**，自动完成服务端拉起、SSH 隧道、`/info` 健康探测和退出清理）：
+
+1. **首次准备本地配置（`.env.*` 已被 `.gitignore` 忽略，不会上传密钥或主机地址）**：
+   ```bash
+   cp scripts/dobot_xtrainer/profile.env.example .env.myrelay
+   # 编辑 .env.myrelay，填入 AGENT_MODEL / UNI_ROBOT_AGENT_PROVIDER_URL / UNI_ROBOT_AGENT_API_KEY 等
+   ```
+
+2. **交互向导启动（不记任何参数）**：
+   ```bash
+   .venv/bin/python scripts/dobot_xtrainer/launch.py
+   ```
+
+3. **一行快捷命令**：
+   ```bash
+   # 假硬件秒测新中转站（5 轮）
+   .venv/bin/python scripts/dobot_xtrainer/launch.py --env fake --profile myrelay --max-turns 5
+
+   # 本机 MuJoCo 3D 物理仿真
+   .venv/bin/python scripts/dobot_xtrainer/launch.py --env sim --profile myrelay --preset pick_place_red_cube
+
+   # 方案一：远程真机（自动起工作站 server.py + SSH 隧道 + 安全确认）
+   .venv/bin/python scripts/dobot_xtrainer/launch.py --env real-remote --safety steady --profile myrelay --task "把蓝色长方体放进浅蓝色框"
+
+   # 方案二：在 Dobot 工作站本机全栈运行
+   .venv/bin/python scripts/dobot_xtrainer/launch.py --env real-local --safety steady --profile myrelay
+
+   # 离线预览命令 / 1 秒校验配置 / 回放最近 1~2 次实验
+   .venv/bin/python scripts/dobot_xtrainer/launch.py --env fake --profile myrelay --dry-run
+   .venv/bin/python scripts/dobot_xtrainer/launch.py --env fake --profile myrelay --validate
+   .venv/bin/python scripts/dobot_xtrainer/launch.py --replay
+   .venv/bin/python scripts/dobot_xtrainer/launch.py --replay 2
+   ```
+
+> 若需要排查底层细节或手动分终端运行，可继续阅读下文第 1–7 节完整拆解。
+
+---
+
 ## 1. 整体架构速览
 
 系统将**机械臂硬件服务**（`environment.server`，默认端口 `18760`）与**AI 大脑 + Web Dashboard**（`uni-robot-agent run`，默认端口 `18770`）拆分为两个独立进程，通过 HTTP（`UNI_ROBOT_AGENT_ENV_URL` / `--env-url`）通信：
