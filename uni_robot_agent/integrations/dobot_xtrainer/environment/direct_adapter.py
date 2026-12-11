@@ -1494,11 +1494,11 @@ class DobotXTrainerDirectAdapter:
                 self._disable_arms()
             finally:
                 for resource in (
+                    *self.cameras.values(),
                     self.left_arm,
                     self.right_arm,
                     self.left_gripper,
                     self.right_gripper,
-                    *self.cameras.values(),
                 ):
                     close_fn = getattr(resource, "close", None)
                     if callable(close_fn):

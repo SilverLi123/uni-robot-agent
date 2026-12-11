@@ -416,14 +416,53 @@ class RealSenseCameraConfig:
     warmup_frames: int = 10
 
 
+def _find_realsense_device(rs_mod: Any, serial: str) -> tuple[Any | None, list[str]]:
+    """Return the matching pyrealsense2 device for `serial` and all visible serials."""
+    visible: list[str] = []
+    matched: Any | None = None
+    context_cls = getattr(rs_mod, "context", None)
+    camera_info = getattr(rs_mod, "camera_info", None)
+    serial_key = getattr(camera_info, "serial_number", None) if camera_info is not None else None
+    if not callable(context_cls) or serial_key is None:
+        return None, visible
+    ctx = context_cls()
+    for dev in ctx.query_devices():
+        try:
+            supports = getattr(dev, "supports", None)
+            if callable(supports) and not supports(serial_key):
+                continue
+            dev_serial = str(dev.get_info(serial_key))
+        except Exception:
+            continue
+        visible.append(dev_serial)
+        if dev_serial == serial and matched is None:
+            matched = dev
+    return matched, visible
+
+
 class _PyRealSense2Camera:
     """Lightweight pyrealsense2 RGB reader with background fresh-frame buffering."""
 
-    def __init__(self, *, serial_number_or_name: str, fps: int, width: int, height: int) -> None:
+    def __init__(
+        self,
+        *,
+        serial_number_or_name: str,
+        fps: int,
+        width: int,
+        height: int,
+        camera_name: str = "",
+        rs_module: Any | None = None,
+        reset_wait_s: float = 2.5,
+        wait_timeout_ms: int = 500,
+    ) -> None:
         self.serial = str(serial_number_or_name)
+        self.camera_name = str(camera_name)
         self.fps = int(fps)
         self.width = int(width)
         self.height = int(height)
+        self._rs_module = rs_module
+        self._reset_wait_s = max(0.0, float(reset_wait_s))
+        self.wait_timeout_ms = max(50, int(wait_timeout_ms))
         self._pipeline: Any | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -433,14 +472,37 @@ class _PyRealSense2Camera:
         self._seq: int = 0
         self._reader_error: BaseException | None = None
 
-    def connect(self) -> None:
-        if self._pipeline is not None:
-            return
+    @property
+    def _label(self) -> str:
+        return f"{self.camera_name}({self.serial})" if self.camera_name else self.serial
+
+    def _import_realsense(self) -> Any:
+        if self._rs_module is not None:
+            return self._rs_module
         try:
             import pyrealsense2 as rs  # type: ignore[import-not-found]
         except ImportError as exc:
             raise ImportError("pyrealsense2 is required for RealSense cameras") from exc
+        return rs
 
+    def hardware_reset(self) -> bool:
+        """Issue a USB hardware_reset() on the target RealSense device if visible."""
+        try:
+            rs = self._import_realsense()
+            dev, _ = _find_realsense_device(rs, self.serial)
+        except Exception:
+            return False
+        if dev is None or not callable(getattr(dev, "hardware_reset", None)):
+            return False
+        try:
+            dev.hardware_reset()
+        except Exception:
+            return False
+        if self._reset_wait_s > 0.0:
+            time.sleep(self._reset_wait_s)
+        return True
+
+    def _start_pipeline(self, rs: Any) -> None:
         pipeline = rs.pipeline()
         config = rs.config()
         config.enable_device(self.serial)
@@ -448,7 +510,10 @@ class _PyRealSense2Camera:
         pipeline.start(config)
         self._pipeline = pipeline
         self._stop_event.clear()
-        self._reader_error = None
+        with self._cond:
+            self._latest_rgb = None
+            self._latest_ts = 0.0
+            self._reader_error = None
         self._thread = threading.Thread(
             target=self._reader_loop,
             name=f"realsense-{self.serial}",
@@ -456,11 +521,39 @@ class _PyRealSense2Camera:
         )
         self._thread.start()
 
-    def _reader_loop(self) -> None:
-        assert self._pipeline is not None
-        while not self._stop_event.is_set():
+    def connect(self) -> None:
+        if self._pipeline is not None:
+            return
+        rs = self._import_realsense()
+        if callable(getattr(rs, "context", None)) and getattr(rs, "camera_info", None) is not None:
+            dev, visible = _find_realsense_device(rs, self.serial)
+            if dev is None:
+                visible_str = ", ".join(visible) if visible else "none"
+                raise RuntimeError(
+                    f"RealSense {self._label} is not connected on USB (visible serials: {visible_str}). "
+                    "Check the USB-C cable/hub connection and wait 2s before retrying."
+                )
+        try:
+            self._start_pipeline(rs)
+        except RuntimeError as first_exc:
+            self.disconnect()
+            if not self.hardware_reset():
+                raise RuntimeError(f"Failed to start RealSense {self._label}: {first_exc}") from first_exc
             try:
-                frames = self._pipeline.wait_for_frames(timeout_ms=5000)
+                self._start_pipeline(rs)
+            except Exception as retry_exc:
+                self.disconnect()
+                raise RuntimeError(
+                    f"Failed to start RealSense {self._label} even after hardware_reset(): {retry_exc}"
+                ) from retry_exc
+
+    def _reader_loop(self) -> None:
+        pipeline = self._pipeline
+        while not self._stop_event.is_set() and pipeline is not None:
+            try:
+                frames = pipeline.wait_for_frames(timeout_ms=self.wait_timeout_ms)
+                if self._stop_event.is_set():
+                    break
                 color = frames.get_color_frame()
                 if not color:
                     continue
@@ -481,13 +574,17 @@ class _PyRealSense2Camera:
     def read(self, *, timeout_s: float = 5.0) -> np.ndarray:
         deadline = time.monotonic() + timeout_s
         with self._cond:
+            if self._stop_event.is_set() or self._pipeline is None:
+                raise RuntimeError(f"RealSense {self._label} is disconnected")
             target_seq = self._seq + 1
             while self._seq < target_seq:
+                if self._stop_event.is_set() or self._pipeline is None:
+                    raise RuntimeError(f"RealSense {self._label} disconnected during read")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     if self._reader_error is not None:
-                        raise RuntimeError(f"RealSense {self.serial} read failed: {self._reader_error}") from self._reader_error
-                    raise TimeoutError(f"Timed out waiting for RealSense {self.serial} frame")
+                        raise RuntimeError(f"RealSense {self._label} read failed: {self._reader_error}") from self._reader_error
+                    raise TimeoutError(f"Timed out waiting for RealSense {self._label} frame")
                 self._cond.wait(timeout=remaining)
             assert self._latest_rgb is not None
             return self._latest_rgb.copy()
@@ -501,12 +598,18 @@ class _PyRealSense2Camera:
 
     def disconnect(self) -> None:
         self._stop_event.set()
+        with self._cond:
+            self._cond.notify_all()
         thread, self._thread = self._thread, None
         if thread is not None:
-            thread.join(timeout=2.0)
+            join_timeout = max(2.0, float(self.wait_timeout_ms) / 1000.0 + 1.0)
+            thread.join(timeout=join_timeout)
         pipeline, self._pipeline = self._pipeline, None
         if pipeline is not None:
-            pipeline.stop()
+            try:
+                pipeline.stop()
+            except Exception:
+                pass
 
 
 class RealSenseCamera:
@@ -551,14 +654,30 @@ class RealSenseCamera:
                     fps=self.config.fps,
                     width=self.config.width,
                     height=self.config.height,
+                    camera_name=self.config.name,
                 )
         cam.connect()
         try:
             for _ in range(max(0, self.config.warmup_frames)):
                 cam.read()
-        except BaseException:
+        except BaseException as exc:
             cam.disconnect()
-            raise
+            reset_fn = getattr(cam, "hardware_reset", None)
+            if callable(reset_fn) and reset_fn():
+                try:
+                    cam.connect()
+                    for _ in range(max(0, self.config.warmup_frames)):
+                        cam.read()
+                except BaseException as retry_exc:
+                    cam.disconnect()
+                    raise RuntimeError(
+                        f"Failed to connect/warmup RealSense {self.config.name}({self.config.serial}) "
+                        f"after hardware_reset(): {retry_exc}"
+                    ) from retry_exc
+            else:
+                raise RuntimeError(
+                    f"Failed to warmup RealSense {self.config.name}({self.config.serial}): {exc}"
+                ) from exc
         self._camera = cam
 
     def read_rgb(self) -> np.ndarray:

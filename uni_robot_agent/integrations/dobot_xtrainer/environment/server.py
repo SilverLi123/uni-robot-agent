@@ -504,8 +504,11 @@ def main() -> None:
     try:
         serve(app, host=args.host, port=args.port)
     finally:
-        outcome = service.backend.finish("server_shutdown")
-        write_json_atomic(Path(args.output_dir).resolve() / "environment-outcome.json", outcome, allow_nan=False)
+        try:
+            outcome = service.backend.finish("server_shutdown")
+            write_json_atomic(Path(args.output_dir).resolve() / "environment-outcome.json", outcome, allow_nan=False)
+        finally:
+            service.close()
 
 
 if __name__ == "__main__":
