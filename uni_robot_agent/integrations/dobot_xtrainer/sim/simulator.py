@@ -174,6 +174,8 @@ class DobotXTrainerMuJoCoSimulator:
         tracked_roots = set(self._object_names)
         if mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "drive_gear") >= 0:
             tracked_roots.add("drive_gear")
+        if mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "drawer_tray") >= 0:
+            tracked_roots.add("drawer_tray")
         for gid in range(int(self.model.ngeom)):
             if int(self.model.geom_contype[gid]) == 0 and int(self.model.geom_conaffinity[gid]) == 0:
                 continue
@@ -216,6 +218,7 @@ class DobotXTrainerMuJoCoSimulator:
         self._draw_tracker: dict[str, Any] | None = None
         self._gear_tracker: dict[str, Any] | None = None
         self._rubiks_tracker: dict[str, Any] | None = None
+        self._drawer_tracker: dict[str, Any] | None = None
         for obj in self.preset.objects:
             kind_l = str(obj.get("kind", "")).lower()
             if kind_l == "bottle_cap" and obj.get("attached_to"):
@@ -239,6 +242,8 @@ class DobotXTrainerMuJoCoSimulator:
                     "object": rname,
                     "u_qpos_adr": int(self.model.joint(f"{rname}_u_spin").qposadr[0]),
                     "d_qpos_adr": int(self.model.joint(f"{rname}_d_spin").qposadr[0]),
+                    "u_dof_adr": int(self.model.joint(f"{rname}_u_spin").dofadr[0]),
+                    "d_dof_adr": int(self.model.joint(f"{rname}_d_spin").dofadr[0]),
                     "initial_u_spin_rad": float(obj.get("initial_u_spin_rad", math.pi / 2.0)),
                     "initial_d_spin_rad": float(obj.get("initial_d_spin_rad", -math.pi / 2.0)),
                 }
@@ -277,6 +282,14 @@ class DobotXTrainerMuJoCoSimulator:
                     "drive_net_while_seated_rad": 0.0,
                     "driven_net_while_seated_rad": 0.0,
                     "ever_seated": False,
+                }
+            elif ftype == "drawer_cabinet":
+                dj = self.model.joint("drawer_slide")
+                self._drawer_tracker = {
+                    "joint_name": "drawer_slide",
+                    "body_name": "drawer_tray",
+                    "qpos_adr": int(dj.qposadr[0]),
+                    "max_open_m": 0.0,
                 }
 
         self._worker.submit(self._init_on_worker).result()
@@ -504,6 +517,11 @@ class DobotXTrainerMuJoCoSimulator:
                 mujoco.mj_step1(self.model, self.data)
                 self.data.qfrc_applied[:] = 0.0
                 self.data.qfrc_applied[self._arm_dof_adr] = self.data.qfrc_bias[self._arm_dof_adr]
+                if self._rubiks_tracker is not None:
+                    # Realistic 4-fold magnetic speedcube detent snapping U/D layers at 0/±90/±180 deg.
+                    rt = self._rubiks_tracker
+                    self.data.qfrc_applied[rt["u_dof_adr"]] = -0.025 * math.sin(4.0 * float(self.data.qpos[rt["u_qpos_adr"]]))
+                    self.data.qfrc_applied[rt["d_dof_adr"]] = -0.025 * math.sin(4.0 * float(self.data.qpos[rt["d_qpos_adr"]]))
                 mujoco.mj_step2(self.model, self.data)
                 self._record_private_physics_events()
 
@@ -522,6 +540,10 @@ class DobotXTrainerMuJoCoSimulator:
                     if spin_rad >= float(info["threshold_rad"]):
                         self.data.eq_active[info["weld_eq_id"]] = 0
                         info["unscrewed"] = True
+        if self._drawer_tracker is not None:
+            dq = float(self.data.qpos[self._drawer_tracker["qpos_adr"]])
+            if math.isfinite(dq):
+                self._drawer_tracker["max_open_m"] = max(float(self._drawer_tracker["max_open_m"]), dq)
         for name in self._object_names:
             obj_pos = np.asarray(self.data.body(name).xpos, dtype=np.float64)
             if np.isfinite(obj_pos).all():
@@ -1047,21 +1069,180 @@ class DobotXTrainerMuJoCoSimulator:
                 "required_arms_satisfied": bool(arms_satisfied),
             }
 
+        if gtype == "pour_into_bowl":
+            bx, by = [float(v) for v in goal["bowl_center_xy"]]
+            inner_r = float(goal.get("bowl_inner_radius_m", 0.062))
+            bead_names = tuple(str(b) for b in goal["bead_objects"])
+            min_beads = int(goal.get("min_beads_in_bowl", max(1, len(bead_names) - 1)))
+            beads_in_bowl: list[str] = []
+            bead_positions: dict[str, list[float]] = {}
+            for bname in bead_names:
+                bpos = np.asarray(self.data.body(bname).xpos, dtype=np.float64)
+                bead_positions[bname] = np.round(bpos, 5).tolist()
+                dist_b = math.hypot(float(bpos[0]) - bx, float(bpos[1]) - by)
+                if dist_b <= inner_r and 0.005 <= float(bpos[2]) <= 0.060:
+                    beads_in_bowl.append(bname)
+            cup_xmat = np.asarray(self.data.body(obj_name).xmat, dtype=np.float64).reshape(3, 3)
+            cup_up_z = float(cup_xmat[2, 2])
+            cup_upright = cup_up_z >= float(goal.get("cup_upright_min_z", 0.88))
+            resting_on_table = 0.020 <= float(obj_pos[2]) <= 0.068
+            settled = speed_mps < 0.08
+            lifted_ok = lifted_max_z >= float(init_xyz[2]) + 0.055
+            beads_ok = len(beads_in_bowl) >= min_beads
+            success = bool(
+                beads_ok and cup_upright and resting_on_table and settled and released and lifted_ok and had_contact
+            )
+            return {
+                "type": "pour_into_bowl",
+                "object": obj_name,
+                "success": success,
+                "beads_in_bowl": beads_in_bowl,
+                "beads_in_bowl_count": len(beads_in_bowl),
+                "total_beads": len(bead_names),
+                "min_beads_required": min_beads,
+                "bead_positions": bead_positions,
+                "cup_upright": bool(cup_upright),
+                "cup_up_z": round(cup_up_z, 5),
+                "object_final_xyz": np.round(obj_pos, 5).tolist(),
+                "object_initial_xyz": np.round(init_xyz, 5).tolist(),
+                "distance_to_target_xy_m": round(float(math.hypot(float(obj_pos[0]) - bx, float(obj_pos[1]) - by)), 5),
+                "in_target_zone": bool(beads_ok),
+                "resting_on_table": bool(resting_on_table),
+                "settled": bool(settled),
+                "object_speed_mps": round(speed_mps, 5),
+                "released": bool(released),
+                "min_arm_distance_m": round(min_arm_dist, 5),
+                "lifted": bool(lifted_ok),
+                "lifted_max_z_m": round(lifted_max_z, 5),
+                "had_finger_contact": bool(had_contact),
+                "contacted_arms": contacted,
+                "required_arms": list(required_arms),
+                "required_arms_satisfied": bool(arms_satisfied),
+            }
+
+        if gtype == "drawer_store":
+            dt = self._drawer_tracker or {}
+            drawer_body = str(goal.get("drawer_body", "drawer_tray"))
+            tray_pos = np.asarray(self.data.body(drawer_body).xpos, dtype=np.float64)
+            drawer_q = float(self.data.qpos[dt["qpos_adr"]]) if "qpos_adr" in dt else 0.0
+            max_open = float(dt.get("max_open_m", drawer_q))
+            min_open = float(goal.get("min_open_m", 0.070))
+            max_closed = float(goal.get("max_closed_m", 0.035))
+            hx, hy = [float(v) for v in goal.get("cavity_half_xy", (0.056, 0.054))]
+            dx_local = abs(float(obj_pos[0] - tray_pos[0]))
+            dy_local = abs(float(obj_pos[1] - tray_pos[1]))
+            in_drawer = dx_local <= hx and dy_local <= hy and 0.012 <= float(obj_pos[2]) <= 0.068
+            opened_enough = max_open >= min_open
+            closed_enough = drawer_q <= max_closed
+            drawer_arms = sorted(self._object_contacted_arms.get(drawer_body, set()))
+            settled = speed_mps < 0.08
+            success = bool(
+                opened_enough
+                and closed_enough
+                and in_drawer
+                and settled
+                and released
+                and lifted
+                and had_contact
+                and len(drawer_arms) >= 1
+            )
+            return {
+                "type": "drawer_store",
+                "object": obj_name,
+                "success": success,
+                "drawer_final_open_m": round(drawer_q, 5),
+                "drawer_max_open_m": round(max_open, 5),
+                "opened_enough": bool(opened_enough),
+                "closed_enough": bool(closed_enough),
+                "in_drawer_cavity": bool(in_drawer),
+                "drawer_contacted_arms": drawer_arms,
+                "tray_final_xyz": np.round(tray_pos, 5).tolist(),
+                "object_final_xyz": np.round(obj_pos, 5).tolist(),
+                "object_initial_xyz": np.round(init_xyz, 5).tolist(),
+                "distance_to_target_xy_m": round(float(math.hypot(dx_local, dy_local)), 5),
+                "in_target_zone": bool(in_drawer and closed_enough),
+                "resting_on_table": bool(0.012 <= float(obj_pos[2]) <= 0.068),
+                "settled": bool(settled),
+                "object_speed_mps": round(speed_mps, 5),
+                "released": bool(released),
+                "min_arm_distance_m": round(min_arm_dist, 5),
+                "lifted": bool(lifted),
+                "lifted_max_z_m": round(lifted_max_z, 5),
+                "had_finger_contact": bool(had_contact),
+                "contacted_arms": contacted,
+                "required_arms": list(required_arms),
+                "required_arms_satisfied": bool(arms_satisfied),
+            }
+
+        if gtype == "peg_in_hole":
+            sx, sy = [float(v) for v in goal["socket_center_xy"]]
+            floor_z = float(goal.get("socket_floor_z_m", 0.008))
+            peg_hh = float(goal.get("peg_half_height_m", 0.036))
+            xy_tol = float(goal.get("xy_tolerance_m", 0.009))
+            z_tol = float(goal.get("z_tolerance_m", 0.009))
+            min_up_z = float(goal.get("min_up_z", 0.95))
+            dist_xy = float(math.hypot(float(obj_pos[0]) - sx, float(obj_pos[1]) - sy))
+            expected_z = floor_z + peg_hh
+            z_err = abs(float(obj_pos[2]) - expected_z)
+            peg_xmat = np.asarray(self.data.body(obj_name).xmat, dtype=np.float64).reshape(3, 3)
+            peg_up_z = abs(float(peg_xmat[2, 2]))
+            aligned_xy = dist_xy <= xy_tol
+            seated_z = z_err <= z_tol
+            upright = peg_up_z >= min_up_z
+            settled = speed_mps < 0.06
+            lifted_ok = lifted_max_z >= float(init_xyz[2]) + 0.050
+            success = bool(
+                aligned_xy and seated_z and upright and settled and released and lifted_ok and had_contact
+            )
+            return {
+                "type": "peg_in_hole",
+                "object": obj_name,
+                "success": success,
+                "aligned_xy": bool(aligned_xy),
+                "seated_z": bool(seated_z),
+                "peg_upright": bool(upright),
+                "peg_up_z": round(peg_up_z, 5),
+                "expected_seated_z_m": round(expected_z, 5),
+                "z_error_m": round(z_err, 5),
+                "object_final_xyz": np.round(obj_pos, 5).tolist(),
+                "object_initial_xyz": np.round(init_xyz, 5).tolist(),
+                "distance_to_target_xy_m": round(dist_xy, 5),
+                "in_target_zone": bool(aligned_xy and seated_z),
+                "resting_on_table": bool(seated_z),
+                "settled": bool(settled),
+                "object_speed_mps": round(speed_mps, 5),
+                "released": bool(released),
+                "min_arm_distance_m": round(min_arm_dist, 5),
+                "lifted": bool(lifted_ok),
+                "lifted_max_z_m": round(lifted_max_z, 5),
+                "had_finger_contact": bool(had_contact),
+                "contacted_arms": contacted,
+                "required_arms": list(required_arms),
+                "required_arms_satisfied": bool(arms_satisfied),
+            }
+
         zx, zy = goal["zone_center_xy"]
         hx, hy = goal["zone_half_size_xy"]
         obj_hh = float(goal.get("object_half_height_m", self.preset.object_half_height_m))
+        floor_z = float(goal.get("floor_z_m", 0.0))
+        min_lift_z = goal.get("min_lift_z_m")
+        lifted_ok = (
+            lifted_max_z >= float(min_lift_z)
+            if min_lift_z is not None
+            else lifted
+        )
         dx = abs(float(obj_pos[0]) - float(zx))
         dy = abs(float(obj_pos[1]) - float(zy))
         dist_xy = float(math.hypot(dx, dy))
         in_target_zone = dx <= float(hx) and dy <= float(hy)
-        resting_on_table = 0.015 <= float(obj_pos[2]) <= (obj_hh + 0.025)
+        resting_on_table = (floor_z + 0.010) <= float(obj_pos[2]) <= (floor_z + obj_hh + 0.032)
         settled = speed_mps < 0.08
         success = bool(
             in_target_zone
             and resting_on_table
             and settled
             and released
-            and lifted
+            and lifted_ok
             and had_contact
             and arms_satisfied
         )
@@ -1080,7 +1261,7 @@ class DobotXTrainerMuJoCoSimulator:
             "object_speed_mps": round(speed_mps, 5),
             "released": bool(released),
             "min_arm_distance_m": round(min_arm_dist, 5),
-            "lifted": bool(lifted),
+            "lifted": bool(lifted_ok),
             "lifted_max_z_m": round(lifted_max_z, 5),
             "had_finger_contact": bool(had_contact),
             "contacted_arms": contacted,

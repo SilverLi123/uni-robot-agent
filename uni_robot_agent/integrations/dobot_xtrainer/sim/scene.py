@@ -628,6 +628,320 @@ TASK_PRESETS: dict[str, TaskPresetSpec] = {
             },
         ),
     ),
+    "bin_drop_cuboid": TaskPresetSpec(
+        name="bin_drop_cuboid",
+        target_object="blue_cuboid",
+        distractor_objects=("red_cube",),
+        target_zone_center_xy=(0.05, -0.04),
+        target_zone_half_size_xy=(0.065, 0.065),
+        object_half_height_m=0.018,
+        default_instruction=(
+            "Pick up the rotated blue cuboid and place it inside the light blue storage bin without "
+            "colliding with the bin walls or the red distractor cube, then release it and withdraw the arm."
+        ),
+        objects=(
+            {
+                "name": "blue_cuboid",
+                "kind": "labeled_cuboid",
+                "shape": "box",
+                "pos": [0.04, 0.17, 0.018],
+                "quat": [math.cos(math.radians(17.5)), 0.0, 0.0, math.sin(math.radians(17.5))],
+                "size": [0.045, 0.018, 0.018],
+                "rgba": [0.10, 0.34, 0.88, 1.0],
+                "mass": 0.09,
+            },
+            {
+                "name": "red_cube",
+                "pos": [0.09, -0.20, 0.022],
+                "size": [0.022, 0.022, 0.022],
+                "rgba": [0.88, 0.16, 0.16, 1.0],
+                "mass": 0.08,
+            },
+        ),
+        zones=(),
+        fixtures=(
+            {
+                "type": "storage_bin",
+                "name": "light_blue_bin",
+                "pos": [0.05, -0.04, 0.0],
+                "inner_half_xy": [0.068, 0.068],
+                "wall_thickness": 0.006,
+                "wall_height": 0.044,
+                "floor_thickness": 0.006,
+                "wall_rgba": [0.42, 0.74, 0.96, 1.0],
+                "floor_rgba": [0.76, 0.90, 0.99, 1.0],
+            },
+        ),
+        goals=(
+            {
+                "type": "zone",
+                "object": "blue_cuboid",
+                "zone_center_xy": (0.05, -0.04),
+                "zone_half_size_xy": (0.065, 0.065),
+                "object_half_height_m": 0.018,
+                "floor_z_m": 0.006,
+                "min_lift_z_m": 0.065,
+            },
+        ),
+    ),
+    "pour_cup_to_bowl": TaskPresetSpec(
+        name="pour_cup_to_bowl",
+        target_object="pouring_cup",
+        distractor_objects=(),
+        target_zone_center_xy=(0.04, -0.10),
+        target_zone_half_size_xy=(0.062, 0.062),
+        object_half_height_m=0.038,
+        default_instruction=(
+            "Pick up the yellow mug containing the red beads by its orange side handle (or side wall, "
+            "keeping the top opening clear), carry it over the green bowl, smoothly tilt the mug "
+            "(staying within wrist cable limits) to pour the red beads into the bowl, then place the "
+            "mug upright back on the tabletop and withdraw the arm."
+        ),
+        objects=(
+            {
+                "name": "pouring_cup",
+                "kind": "pouring_cup",
+                "shape": "cylinder",
+                "pos": [0.04, 0.15, 0.038],
+                "size": [0.031, 0.038],
+                "rgba": [0.95, 0.78, 0.14, 1.0],
+                "mass": 0.075,
+            },
+            {
+                "name": "bead_0",
+                "shape": "sphere",
+                "attached_to": "pouring_cup",
+                "pos": [0.029, 0.15, 0.020],
+                "size": [0.0095],
+                "rgba": [0.92, 0.16, 0.16, 1.0],
+                "mass": 0.008,
+            },
+            {
+                "name": "bead_1",
+                "shape": "sphere",
+                "attached_to": "pouring_cup",
+                "pos": [0.051, 0.15, 0.020],
+                "size": [0.0095],
+                "rgba": [0.96, 0.34, 0.12, 1.0],
+                "mass": 0.008,
+            },
+            {
+                "name": "bead_2",
+                "shape": "sphere",
+                "attached_to": "pouring_cup",
+                "pos": [0.04, 0.139, 0.038],
+                "size": [0.0095],
+                "rgba": [0.88, 0.12, 0.24, 1.0],
+                "mass": 0.008,
+            },
+            {
+                "name": "bead_3",
+                "shape": "sphere",
+                "attached_to": "pouring_cup",
+                "pos": [0.04, 0.161, 0.038],
+                "size": [0.0095],
+                "rgba": [0.94, 0.22, 0.14, 1.0],
+                "mass": 0.008,
+            },
+        ),
+        zones=(),
+        fixtures=(
+            {
+                "type": "receiving_bowl",
+                "name": "green_bowl",
+                "pos": [0.04, -0.10, 0.0],
+                "inner_radius": 0.070,
+                "wall_thickness": 0.006,
+                "wall_height": 0.052,
+                "floor_thickness": 0.006,
+                "rgba": [0.16, 0.72, 0.34, 1.0],
+            },
+        ),
+        goals=(
+            {
+                "type": "pour_into_bowl",
+                "object": "pouring_cup",
+                "bead_objects": ("bead_0", "bead_1", "bead_2", "bead_3"),
+                "bowl_center_xy": (0.04, -0.10),
+                "bowl_inner_radius_m": 0.070,
+                "min_beads_in_bowl": 3,
+                "cup_upright_min_z": 0.88,
+            },
+        ),
+    ),
+    "drawer_store_cube": TaskPresetSpec(
+        name="drawer_store_cube",
+        target_object="red_cube",
+        distractor_objects=(),
+        target_zone_center_xy=(-0.06, -0.05),
+        target_zone_half_size_xy=(0.056, 0.054),
+        object_half_height_m=0.018,
+        default_instruction=(
+            "Pull open the tabletop sliding drawer along +X using its protruding orange front handle, "
+            "pick up the red cube and place it inside the open drawer, then push the drawer closed "
+            "again and withdraw both arms."
+        ),
+        objects=(
+            {
+                "name": "red_cube",
+                "pos": [0.08, 0.16, 0.018],
+                "size": [0.018, 0.018, 0.018],
+                "rgba": [0.88, 0.14, 0.14, 1.0],
+                "mass": 0.06,
+            },
+        ),
+        zones=(),
+        fixtures=(
+            {
+                "type": "drawer_cabinet",
+                "name": "drawer_cabinet",
+                "pos": [-0.06, -0.05, 0.0],
+                "slide_range": [0.0, 0.125],
+            },
+        ),
+        goals=(
+            {
+                "type": "drawer_store",
+                "object": "red_cube",
+                "drawer_joint": "drawer_slide",
+                "drawer_body": "drawer_tray",
+                "min_open_m": 0.070,
+                "max_closed_m": 0.035,
+                "cavity_half_xy": (0.056, 0.054),
+            },
+        ),
+    ),
+    "peg_in_hole_insert": TaskPresetSpec(
+        name="peg_in_hole_insert",
+        target_object="insert_peg",
+        distractor_objects=(),
+        target_zone_center_xy=(0.04, -0.10),
+        target_zone_half_size_xy=(0.012, 0.012),
+        object_half_height_m=0.036,
+        default_instruction=(
+            "Pick up the upright amber cylindrical peg, align it accurately over the cyan-rimmed "
+            "circular socket hole in the dark pedestal block, insert it smoothly straight down into "
+            "the hole until seated, then release it and withdraw the arm."
+        ),
+        objects=(
+            {
+                "name": "insert_peg",
+                "kind": "insert_peg",
+                "shape": "cylinder",
+                "pos": [0.04, 0.16, 0.036],
+                "size": [0.0145, 0.036],
+                "rgba": [0.95, 0.62, 0.10, 1.0],
+                "mass": 0.09,
+            },
+        ),
+        zones=(),
+        fixtures=(
+            {
+                "type": "peg_socket_block",
+                "name": "peg_socket_block",
+                "pos": [0.04, -0.10, 0.0],
+                "bore_radius": 0.0205,
+                "block_half_xy": 0.055,
+                "block_height": 0.042,
+                "floor_thickness": 0.008,
+            },
+        ),
+        goals=(
+            {
+                "type": "peg_in_hole",
+                "object": "insert_peg",
+                "socket_center_xy": (0.04, -0.10),
+                "socket_floor_z_m": 0.008,
+                "peg_half_height_m": 0.036,
+                "xy_tolerance_m": 0.009,
+                "z_tolerance_m": 0.009,
+                "min_up_z": 0.95,
+            },
+        ),
+    ),
+    "cluttered_table_tidy": TaskPresetSpec(
+        name="cluttered_table_tidy",
+        target_object="red_cube",
+        distractor_objects=(),
+        target_zone_center_xy=(-0.08, 0.0),
+        target_zone_half_size_xy=(0.075, 0.120),
+        object_half_height_m=0.022,
+        default_instruction=(
+            "Tidy the cluttered tabletop using both arms: pick up the red cube, the green cylindrical "
+            "can, and the rotated yellow bar, and place all three cleanly inside the teal-lined "
+            "organizer tray without collisions, then release and withdraw both arms."
+        ),
+        objects=(
+            {
+                "name": "red_cube",
+                "pos": [0.09, 0.17, 0.022],
+                "size": [0.022, 0.022, 0.022],
+                "rgba": [0.88, 0.14, 0.14, 1.0],
+                "mass": 0.07,
+            },
+            {
+                "name": "green_can",
+                "shape": "cylinder",
+                "pos": [0.12, 0.01, 0.030],
+                "size": [0.019, 0.030],
+                "rgba": [0.14, 0.74, 0.30, 1.0],
+                "mass": 0.07,
+            },
+            {
+                "name": "yellow_bar",
+                "kind": "labeled_cuboid",
+                "shape": "box",
+                "pos": [0.09, -0.17, 0.017],
+                "quat": [math.cos(math.radians(-15.0)), 0.0, 0.0, math.sin(math.radians(-15.0))],
+                "size": [0.040, 0.017, 0.017],
+                "rgba": [0.95, 0.78, 0.10, 1.0],
+                "mass": 0.07,
+            },
+        ),
+        zones=(),
+        fixtures=(
+            {
+                "type": "storage_bin",
+                "name": "organizer_tray",
+                "pos": [-0.08, 0.0, 0.0],
+                "inner_half_xy": [0.075, 0.120],
+                "wall_thickness": 0.006,
+                "wall_height": 0.032,
+                "floor_thickness": 0.006,
+                "wall_rgba": [0.72, 0.76, 0.80, 1.0],
+                "floor_rgba": [0.22, 0.62, 0.64, 1.0],
+            },
+        ),
+        goals=(
+            {
+                "type": "zone",
+                "object": "red_cube",
+                "zone_center_xy": (-0.08, 0.0),
+                "zone_half_size_xy": (0.075, 0.120),
+                "object_half_height_m": 0.022,
+                "floor_z_m": 0.006,
+                "min_lift_z_m": 0.055,
+            },
+            {
+                "type": "zone",
+                "object": "green_can",
+                "zone_center_xy": (-0.08, 0.0),
+                "zone_half_size_xy": (0.075, 0.120),
+                "object_half_height_m": 0.030,
+                "floor_z_m": 0.006,
+                "min_lift_z_m": 0.060,
+            },
+            {
+                "type": "zone",
+                "object": "yellow_bar",
+                "zone_center_xy": (-0.08, 0.0),
+                "zone_half_size_xy": (0.075, 0.120),
+                "object_half_height_m": 0.017,
+                "floor_z_m": 0.006,
+                "min_lift_z_m": 0.050,
+            },
+        ),
+    ),
 }
 
 
@@ -1725,6 +2039,445 @@ def _add_rubiks_cube_subtrees(body: Any, name: str, obj: dict[str, Any]) -> None
         )
 
 
+def _add_storage_bin_fixture(spec: mujoco.MjSpec, fx: dict[str, Any]) -> None:
+    """Add a fixed open-top walled storage bin or organizer tray on the tabletop."""
+    name = str(fx["name"])
+    cx, cy, cz = [float(v) for v in fx["pos"]]
+    ihx, ihy = [float(v) for v in fx["inner_half_xy"]]
+    wt = float(fx.get("wall_thickness", 0.006))
+    wh = float(fx.get("wall_height", 0.044))
+    ft = float(fx.get("floor_thickness", 0.006))
+    wall_rgba = list(fx.get("wall_rgba", [0.42, 0.74, 0.96, 1.0]))
+    floor_rgba = list(fx.get("floor_rgba", [0.76, 0.90, 0.99, 1.0]))
+
+    spec.worldbody.add_geom(
+        name=f"{name}_floor_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[cx, cy, cz + 0.5 * ft],
+        size=[ihx + wt, ihy + wt, 0.5 * ft],
+        rgba=floor_rgba,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=4,
+        friction=[1.1, 0.008, 0.0002],
+    )
+    wall_z = cz + ft + 0.5 * (wh - ft)
+    wall_hz = 0.5 * (wh - ft)
+    walls = (
+        ("front", [cx + ihx + 0.5 * wt, cy, wall_z], [0.5 * wt, ihy + wt, wall_hz]),
+        ("back", [cx - ihx - 0.5 * wt, cy, wall_z], [0.5 * wt, ihy + wt, wall_hz]),
+        ("left", [cx, cy + ihy + 0.5 * wt, wall_z], [ihx, 0.5 * wt, wall_hz]),
+        ("right", [cx, cy - ihy - 0.5 * wt, wall_z], [ihx, 0.5 * wt, wall_hz]),
+    )
+    for tag, wpos, wsize in walls:
+        spec.worldbody.add_geom(
+            name=f"{name}_wall_{tag}_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=wpos,
+            size=wsize,
+            rgba=wall_rgba,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=4,
+            friction=[0.8, 0.006, 0.0002],
+        )
+
+
+def _add_receiving_bowl_fixture(spec: mujoco.MjSpec, fx: dict[str, Any]) -> None:
+    """Add a fixed 12-sided circular open receiving bowl for bead/liquid pouring."""
+    name = str(fx["name"])
+    cx, cy, cz = [float(v) for v in fx["pos"]]
+    ir = float(fx.get("inner_radius", 0.062))
+    wt = float(fx.get("wall_thickness", 0.006))
+    wh = float(fx.get("wall_height", 0.044))
+    ft = float(fx.get("floor_thickness", 0.006))
+    rgba = list(fx.get("rgba", [0.16, 0.72, 0.34, 1.0]))
+
+    spec.worldbody.add_geom(
+        name=f"{name}_floor_col",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[cx, cy, cz + 0.5 * ft],
+        size=[ir + wt, 0.5 * ft],
+        rgba=[min(1.0, rgba[0] + 0.16), min(1.0, rgba[1] + 0.14), min(1.0, rgba[2] + 0.16), 1.0],
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=4,
+        friction=[0.9, 0.005, 0.0002],
+        solref=[0.025, 1.6],
+        solimp=[0.85, 0.95, 0.002, 0.5, 2.0],
+    )
+    n_seg = 12
+    r_mid = ir + 0.5 * wt
+    seg_half_len = r_mid * math.tan(math.pi / n_seg) + 0.0015
+    wall_hz = 0.5 * (wh - ft)
+    wall_z = cz + ft + wall_hz
+    for idx in range(n_seg):
+        ang = idx * (2.0 * math.pi / n_seg)
+        wx = cx + r_mid * math.cos(ang)
+        wy = cy + r_mid * math.sin(ang)
+        spec.worldbody.add_geom(
+            name=f"{name}_wall_{idx}_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[wx, wy, wall_z],
+            quat=_quat_z(ang),
+            size=[0.5 * wt, seg_half_len, wall_hz],
+            rgba=rgba,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=4,
+            friction=[0.7, 0.005, 0.0002],
+        )
+
+
+def _add_drawer_cabinet_fixture(spec: mujoco.MjSpec, fx: dict[str, Any]) -> None:
+    """Add a fixed tabletop cabinet housing a sliding drawer tray with an orange front pull handle."""
+    name = str(fx["name"])
+    cx, cy, cz = [float(v) for v in fx["pos"]]
+    slide_range = [float(v) for v in fx.get("slide_range", [0.0, 0.125])]
+    shell_rgba = [0.22, 0.25, 0.30, 1.0]
+    tray_rgba = [0.76, 0.79, 0.84, 1.0]
+    handle_rgba = [0.96, 0.44, 0.08, 1.0]
+
+    # Fixed outer cabinet shell (back, left, right, slightly recessed roof so front handle is unobstructed).
+    shell_geoms = (
+        ("back", [cx - 0.070, cy, cz + 0.047], [0.005, 0.075, 0.047]),
+        ("left", [cx, cy + 0.070, cz + 0.047], [0.070, 0.005, 0.047]),
+        ("right", [cx, cy - 0.070, cz + 0.047], [0.070, 0.005, 0.047]),
+        ("roof", [cx - 0.008, cy, cz + 0.089], [0.062, 0.075, 0.005]),
+    )
+    for tag, gpos, gsize in shell_geoms:
+        spec.worldbody.add_geom(
+            name=f"{name}_{tag}_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=gpos,
+            size=gsize,
+            rgba=shell_rgba,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=4,
+            friction=[0.6, 0.005, 0.0002],
+        )
+
+    # Articulated sliding drawer tray (slides along +X with crisp rail friction).
+    tray = spec.worldbody.add_body(name="drawer_tray", pos=[cx, cy, cz])
+    tray.add_joint(
+        name="drawer_slide",
+        type=mujoco.mjtJoint.mjJNT_SLIDE,
+        axis=[1.0, 0.0, 0.0],
+        range=slide_range,
+        damping=2.5,
+        frictionloss=0.18,
+        armature=0.02,
+    )
+    tray_geoms = (
+        ("floor", [0.0, 0.0, 0.005], [0.062, 0.060, 0.004], 0.12),
+        ("back", [-0.059, 0.0, 0.031], [0.003, 0.060, 0.022], 0.04),
+        ("front", [0.059, 0.0, 0.031], [0.003, 0.060, 0.022], 0.04),
+        ("left", [0.0, 0.057, 0.031], [0.056, 0.003, 0.022], 0.04),
+        ("right", [0.0, -0.057, 0.031], [0.056, 0.003, 0.022], 0.04),
+    )
+    for tag, tpos, tsize, tmass in tray_geoms:
+        tray.add_geom(
+            name=f"drawer_tray_{tag}_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=tpos,
+            size=tsize,
+            rgba=tray_rgba,
+            mass=tmass,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=4,
+            friction=[1.0, 0.008, 0.0002],
+        )
+    # High-contrast orange front pull handle extending cleanly forward for unobstructed top/wrist view.
+    for s_tag, sy in (("left", 0.026), ("right", -0.026)):
+        tray.add_geom(
+            name=f"drawer_handle_post_{s_tag}_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[0.078, sy, 0.036],
+            size=[0.016, 0.004, 0.006],
+            rgba=[0.84, 0.36, 0.06, 1.0],
+            mass=0.015,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=4,
+            friction=[1.4, 0.02, 0.002],
+        )
+    tray.add_geom(
+        name="drawer_handle_bar_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[0.100, 0.0, 0.036],
+        size=[0.010, 0.036, 0.010],
+        rgba=handle_rgba,
+        mass=0.03,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=6,
+        friction=[1.8, 0.04, 0.01],
+        solref=[0.005, 1.0],
+        solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    )
+
+
+def _add_peg_socket_block_fixture(spec: mujoco.MjSpec, fx: dict[str, Any]) -> None:
+    """Add a heavy tabletop socket pedestal with an 8-sided circular bore and bright cyan rim cue."""
+    name = str(fx["name"])
+    cx, cy, cz = [float(v) for v in fx["pos"]]
+    bore_r = float(fx.get("bore_radius", 0.0205))
+    outer_r = float(fx.get("block_half_xy", 0.055))
+    height = float(fx.get("block_height", 0.042))
+    ft = float(fx.get("floor_thickness", 0.008))
+    block_rgba = [0.20, 0.23, 0.28, 1.0]
+    rim_rgba = [0.12, 0.82, 0.94, 1.0]
+
+    # Solid socket base floor.
+    spec.worldbody.add_geom(
+        name=f"{name}_floor_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[cx, cy, cz + 0.5 * ft],
+        size=[outer_r, outer_r, 0.5 * ft],
+        rgba=[0.12, 0.14, 0.18, 1.0],
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=4,
+        friction=[0.6, 0.005, 0.0002],
+    )
+    # 8 radial wall wedges surrounding a circular open bore of inner radius bore_r.
+    n_seg = 8
+    wall_t = outer_r - bore_r
+    r_mid = bore_r + 0.5 * wall_t
+    seg_half_w = bore_r * math.tan(math.pi / n_seg) + 0.009
+    wall_hz = 0.5 * (height - ft)
+    wall_z = cz + ft + wall_hz
+    for idx in range(n_seg):
+        ang = idx * (2.0 * math.pi / n_seg)
+        wx = cx + r_mid * math.cos(ang)
+        wy = cy + r_mid * math.sin(ang)
+        # Subtle 0.15 mm height stagger eliminates coplanar z-fighting on the top face.
+        dz_vis = 0.00015 * (idx % 2)
+        spec.worldbody.add_geom(
+            name=f"{name}_wall_{idx}_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[wx, wy, wall_z - 0.5 * dz_vis],
+            quat=_quat_z(ang),
+            size=[0.5 * wall_t, seg_half_w, wall_hz - 0.5 * dz_vis],
+            rgba=block_rgba,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=3,
+            friction=[0.18, 0.004, 0.0002],
+        )
+    # High-contrast cyan visual target ring around the bore rim for pure-RGB localization.
+    for idx in range(12):
+        ang = idx * (2.0 * math.pi / 12.0)
+        rx = cx + (bore_r + 0.0035) * math.cos(ang)
+        ry = cy + (bore_r + 0.0035) * math.sin(ang)
+        spec.worldbody.add_geom(
+            name=f"{name}_rim_{idx}_vis",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[rx, ry, cz + height + 0.0006],
+            quat=_quat_z(ang),
+            size=[0.0030, 0.0068, 0.0006],
+            rgba=rim_rgba,
+            contype=0,
+            conaffinity=0,
+            group=2,
+            mass=0.0,
+        )
+
+
+def _add_pouring_cup_geoms(body: Any, name: str, obj: dict[str, Any]) -> None:
+    """Build a hollow 8-sided pouring mug with smooth inner walls and a high-friction side handle."""
+    outer_r, half_h = float(obj["size"][0]), float(obj["size"][1])
+    total_mass = float(obj["mass"])
+    rgba = list(obj["rgba"])
+    wall_t = 0.005
+    r_mid = outer_r - 0.5 * wall_t
+    base_hh = 0.004
+    wall_hz = half_h - base_hh
+
+    # Solid bottom disc.
+    body.add_geom(
+        name=f"{name}_geom",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[0.0, 0.0, -half_h + base_hh],
+        size=[outer_r, base_hh],
+        rgba=rgba,
+        mass=total_mass * 0.35,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=4,
+        friction=[0.9, 0.008, 0.001],
+        solref=[0.005, 1.0],
+        solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    )
+    n_seg = 8
+    seg_half_w = r_mid * math.tan(math.pi / n_seg) + 0.0012
+    for idx in range(n_seg):
+        ang = idx * (2.0 * math.pi / n_seg)
+        wx = r_mid * math.cos(ang)
+        wy = r_mid * math.sin(ang)
+        # Smooth low-friction inner/outer cup walls so beads pour out effortlessly when tilted.
+        body.add_geom(
+            name=f"{name}_wall_{idx}_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[wx, wy, base_hh],
+            quat=_quat_z(ang),
+            size=[0.5 * wall_t, seg_half_w, wall_hz],
+            rgba=rgba,
+            mass=(total_mass * 0.45) / float(n_seg),
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=3,
+            friction=[0.12, 0.002, 0.0001],
+            solref=[0.005, 1.0],
+            solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+        )
+    # Sturdy protruding orange side handle (+Y side) with wide flat grip faces so top-down grasps stay rigid.
+    handle_rgba = [0.94, 0.42, 0.08, 1.0]
+    for tag, hz in (("top", 0.020), ("bot", -0.016)):
+        body.add_geom(
+            name=f"{name}_handle_{tag}_col",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[0.0, outer_r + 0.010, hz],
+            size=[0.010, 0.012, 0.006],
+            rgba=handle_rgba,
+            mass=total_mass * 0.04,
+            contype=1,
+            conaffinity=1,
+            group=2,
+            condim=6,
+            friction=[1.8, 0.04, 0.01],
+        )
+    body.add_geom(
+        name=f"{name}_handle_grip_col",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[0.0, outer_r + 0.023, 0.002],
+        size=[0.012, 0.012, 0.026],
+        rgba=handle_rgba,
+        mass=total_mass * 0.12,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=6,
+        friction=[2.2, 0.08, 0.03],
+        solref=[0.005, 1.0],
+        solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    )
+    # Dark orange visual pouring rim band at the top edge.
+    for idx in range(n_seg):
+        ang = idx * (2.0 * math.pi / n_seg)
+        wx = (r_mid + 0.0005) * math.cos(ang)
+        wy = (r_mid + 0.0005) * math.sin(ang)
+        body.add_geom(
+            name=f"{name}_rim_{idx}_vis",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[wx, wy, half_h - 0.003],
+            quat=_quat_z(ang),
+            size=[0.003, seg_half_w, 0.003],
+            rgba=[0.84, 0.36, 0.06, 1.0],
+            contype=0,
+            conaffinity=0,
+            group=2,
+            mass=0.0,
+        )
+
+
+def _add_labeled_cuboid_geoms(body: Any, name: str, obj: dict[str, Any]) -> None:
+    """Build a rectangular cuboid with high-contrast lengthwise centerline stripe for yaw alignment."""
+    sx, sy, sz = [float(v) for v in obj["size"]]
+    body.add_geom(
+        name=f"{name}_geom",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[0.0, 0.0, 0.0],
+        size=[sx, sy, sz],
+        rgba=obj["rgba"],
+        mass=obj["mass"],
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=6,
+        friction=[1.5, 0.02, 0.002],
+        solref=[0.005, 1.0],
+        solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    )
+    body.add_geom(
+        name=f"{name}_stripe_vis",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=[0.0, 0.0, sz + 0.0006],
+        size=[sx * 0.82, min(0.0035, sy * 0.25), 0.0006],
+        rgba=[0.97, 0.98, 0.99, 1.0],
+        contype=0,
+        conaffinity=0,
+        group=2,
+        mass=0.0,
+    )
+
+
+def _add_insert_peg_geoms(body: Any, name: str, obj: dict[str, Any]) -> None:
+    """Build an upright cylindrical insertion peg with low-friction shaft and high-friction grasp band."""
+    radius, half_h = float(obj["size"][0]), float(obj["size"][1])
+    total_mass = float(obj["mass"])
+    # Lower smooth insertion shaft (bottom 65%) slides cleanly into socket bore.
+    lower_hh = half_h * 0.65
+    upper_hh = half_h - lower_hh
+    body.add_geom(
+        name=f"{name}_geom",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[0.0, 0.0, -half_h + lower_hh],
+        size=[radius, lower_hh],
+        rgba=obj["rgba"],
+        mass=total_mass * 0.65,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=3,
+        friction=[0.22, 0.004, 0.0002],
+        solref=[0.005, 1.0],
+        solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    )
+    # Upper high-friction grasp collar (top 35%) stays above socket rim when seated.
+    body.add_geom(
+        name=f"{name}_grip_col",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[0.0, 0.0, half_h - upper_hh],
+        size=[radius + 0.0004, upper_hh],
+        rgba=[0.20, 0.24, 0.30, 1.0],
+        mass=total_mass * 0.35,
+        contype=1,
+        conaffinity=1,
+        group=2,
+        condim=6,
+        friction=[1.8, 0.04, 0.01],
+        solref=[0.005, 1.0],
+        solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+    )
+    # Crisp white center dot on top face for pure-RGB triangulation.
+    body.add_geom(
+        name=f"{name}_top_dot_vis",
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        pos=[0.0, 0.0, half_h + 0.0006],
+        size=[0.0045, 0.0006],
+        rgba=[0.98, 0.98, 0.99, 1.0],
+        contype=0,
+        conaffinity=0,
+        group=2,
+        mass=0.0,
+    )
+
+
 def _resolve_object_positions(
     preset: TaskPresetSpec,
     *,
@@ -1742,6 +2495,9 @@ def _resolve_object_positions(
     rng = np.random.default_rng(scene_seed)
     placed: list[list[float]] = []
     placed_by_name: dict[str, list[float]] = {}
+    base_by_name: dict[str, list[float]] = {
+        str(obj["name"]): bp for obj, bp in zip(preset.objects, base_positions, strict=True)
+    }
     for obj, base_pos in zip(preset.objects, base_positions, strict=True):
         if obj.get("fixed_xy"):
             chosen = list(base_pos)
@@ -1751,18 +2507,24 @@ def _resolve_object_positions(
         attached_to = obj.get("attached_to")
         if attached_to and str(attached_to) in placed_by_name:
             parent_pos = placed_by_name[str(attached_to)]
-            chosen = [parent_pos[0], parent_pos[1], base_pos[2]]
+            parent_base = base_by_name[str(attached_to)]
+            chosen = [
+                parent_pos[0] + (base_pos[0] - parent_base[0]),
+                parent_pos[1] + (base_pos[1] - parent_base[1]),
+                base_pos[2],
+            ]
             placed.append(chosen)
             placed_by_name[str(obj["name"])] = chosen
             continue
         # Compute object footprint radius for clearance checks.
         size = obj["size"]
-        obj_r = float(size[0]) if obj.get("shape", "box") == "cylinder" else float(max(size[0], size[1]))
+        shape_l = str(obj.get("shape", "box")).lower()
+        obj_r = float(size[0]) if shape_l in {"cylinder", "sphere"} else float(max(size[0], size[1]))
         chosen = list(base_pos)
         for _ in range(80):
             cand_x = float(np.clip(base_pos[0] + rng.uniform(-radius, radius), -0.22, 0.24))
             cand_y = float(np.clip(base_pos[1] + rng.uniform(-radius, radius), -0.27, 0.27))
-            # Check clearance from static tabletop obstacles.
+            # Check clearance from static tabletop obstacles and fixtures.
             blocked = False
             for obs in preset.obstacles:
                 ox, oy = float(obs["pos"][0]), float(obs["pos"][1])
@@ -1770,6 +2532,28 @@ def _resolve_object_positions(
                 if abs(cand_x - ox) < ohx + obj_r + 0.018 and abs(cand_y - oy) < ohy + obj_r + 0.018:
                     blocked = True
                     break
+            if not blocked:
+                for fx in preset.fixtures:
+                    fpos = fx.get("pos")
+                    if fpos is None:
+                        continue
+                    fx_x, fx_y = float(fpos[0]), float(fpos[1])
+                    if "inner_half_xy" in fx:
+                        wt = float(fx.get("wall_thickness", 0.006))
+                        fhx = float(fx["inner_half_xy"][0]) + wt
+                        fhy = float(fx["inner_half_xy"][1]) + wt
+                    elif "half_size" in fx:
+                        fhx = float(fx["half_size"][0])
+                        fhy = float(fx["half_size"][1])
+                    elif "inner_radius" in fx:
+                        fhx = fhy = float(fx["inner_radius"]) + float(fx.get("wall_thickness", 0.006))
+                    elif "block_half_xy" in fx:
+                        fhx = fhy = float(fx["block_half_xy"])
+                    else:
+                        fhx = fhy = 0.08
+                    if abs(cand_x - fx_x) < fhx + obj_r + 0.018 and abs(cand_y - fx_y) < fhy + obj_r + 0.018:
+                        blocked = True
+                        break
             if blocked:
                 continue
             # Avoid accidentally spawning inside a target zone if the base pose was outside it.
@@ -2112,6 +2896,14 @@ def build_xtrainer_spec(
                 _add_pen_holder_fixture(spec, fx)
             elif ftype == "gear_board":
                 _add_gear_board_fixture(spec, fx)
+            elif ftype == "storage_bin":
+                _add_storage_bin_fixture(spec, fx)
+            elif ftype == "receiving_bowl":
+                _add_receiving_bowl_fixture(spec, fx)
+            elif ftype == "drawer_cabinet":
+                _add_drawer_cabinet_fixture(spec, fx)
+            elif ftype == "peg_socket_block":
+                _add_peg_socket_block_fixture(spec, fx)
             elif ftype == "rubiks_pad":
                 pos = [float(v) for v in fx["pos"]]
                 radius = float(fx.get("radius", 0.025))
@@ -2391,12 +3183,25 @@ def build_xtrainer_spec(
                 _add_rubiks_cube_subtrees(body, name, obj)
                 continue
 
+            if kind == "pouring_cup":
+                _add_pouring_cup_geoms(body, name, obj)
+                continue
+
+            if kind == "labeled_cuboid":
+                _add_labeled_cuboid_geoms(body, name, obj)
+                continue
+
+            if kind == "insert_peg":
+                _add_insert_peg_geoms(body, name, obj)
+                continue
+
             shape = str(obj.get("shape", "box")).lower()
-            geom_type = (
-                mujoco.mjtGeom.mjGEOM_CYLINDER
-                if shape == "cylinder"
-                else mujoco.mjtGeom.mjGEOM_BOX
-            )
+            if shape == "cylinder":
+                geom_type = mujoco.mjtGeom.mjGEOM_CYLINDER
+            elif shape == "sphere":
+                geom_type = mujoco.mjtGeom.mjGEOM_SPHERE
+            else:
+                geom_type = mujoco.mjtGeom.mjGEOM_BOX
             body.add_geom(
                 name=f"{name}_geom",
                 type=geom_type,
@@ -2407,9 +3212,9 @@ def build_xtrainer_spec(
                 contype=1,
                 conaffinity=1,
                 condim=4,
-                friction=[1.2, 0.008, 0.0002],
-                solref=[0.005, 1.0],
-                solimp=[0.95, 0.99, 0.001, 0.5, 2.0],
+                friction=[0.5, 0.004, 0.0002] if shape == "sphere" else [1.2, 0.008, 0.0002],
+                solref=[0.025, 1.6] if shape == "sphere" else [0.005, 1.0],
+                solimp=[0.85, 0.95, 0.002, 0.5, 2.0] if shape == "sphere" else [0.95, 0.99, 0.001, 0.5, 2.0],
             )
 
         for bottle_name, cap_name, pitch in thread_couplings:

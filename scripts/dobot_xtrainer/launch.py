@@ -33,7 +33,7 @@ SERVER_MODULE = "uni_robot_agent.integrations.dobot_xtrainer.environment.server"
 PROFILE_IGNORED_SUFFIXES = {"example", "sample", "template"}
 
 ENV_CHOICES = ("fake", "sim", "real-remote", "real-local")
-SAFETY_CHOICES = ("readonly", "smoke", "steady", "agile")
+SAFETY_CHOICES = ("readonly", "smoke", "steady", "smooth", "agile")
 EFFORT_CHOICES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_EFFORT_SUFFIXES = tuple(f"-{choice}" for choice in EFFORT_CHOICES)
 PROXY_ENV_KEYS = ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")
@@ -49,6 +49,11 @@ MUJOCO_PRESETS = (
     "draw_with_pen",
     "fit_gears",
     "solve_rubiks_cube",
+    "bin_drop_cuboid",
+    "pour_cup_to_bowl",
+    "drawer_store_cube",
+    "peg_in_hole_insert",
+    "cluttered_table_tidy",
 )
 
 SAFETY_FLAGS: dict[str, tuple[str, ...]] = {
@@ -77,6 +82,22 @@ SAFETY_FLAGS: dict[str, tuple[str, ...]] = {
         "--max-step-pos-m",
         "0.05",
     ),
+    "smooth": (
+        "--execute",
+        "--reset-on-start",
+        "--motion-execution",
+        "wholepath",
+        "--ramp-step",
+        "0.007",
+        "--ramp-max-steps",
+        "250",
+        "--max-joint-delta",
+        "0.35",
+        "--max-step-pos-m",
+        "0.06",
+        "--max-step-rot-rad",
+        "0.50",
+    ),
     "agile": (
         "--execute",
         "--reset-on-start",
@@ -101,6 +122,7 @@ DEFAULT_TASKS: dict[str, str] = {
     "sim": "Pick up the red cube and place it inside the green target square, then withdraw the arm.",
     "smoke": "Move left arm 3cm up, close and reopen left gripper, then return to reset pose.",
     "steady": "Pick up the blue cuboid and place it inside the light blue bin without collisions.",
+    "smooth": "Pick up the blue cuboid and place it inside the light blue bin without collisions.",
     "agile": "Pick up the blue cuboid and place it inside the light blue bin without collisions.",
 }
 
@@ -137,6 +159,7 @@ class LaunchConfig:
     max_joint_delta: float | None = None
     max_step_pos_m: float | None = None
     max_step_rot_rad: float | None = None
+    pace: bool | None = None
 
 
 def mask_secret(value: str | None) -> str:
@@ -245,6 +268,7 @@ def build_server_cmd(
     max_joint_delta: float | None = None,
     max_step_pos_m: float | None = None,
     max_step_rot_rad: float | None = None,
+    pace: bool | None = None,
 ) -> list[str]:
     """Build the `environment.server` argv list for local or remote execution."""
     cmd = [python_bin, "-m", SERVER_MODULE, "--mode", "direct"]
@@ -254,9 +278,27 @@ def build_server_cmd(
         cmd.extend(["--mujoco", "--task-preset", preset])
 
     if env in ("fake", "sim") and safety != "readonly":
-        # Non-physical sim/fake modes don't need slow physical ServoJ ramp bounds unless readonly.
+        # Non-physical sim/fake modes don't need slow physical ServoJ ramp bounds unless smooth/paced.
         flags = ["--execute"]
-        if safety == "agile":
+        if safety == "smooth":
+            flags.extend(
+                [
+                    "--pace",
+                    "--motion-execution",
+                    "wholepath",
+                    "--ramp-step",
+                    "0.007",
+                    "--ramp-max-steps",
+                    "250",
+                    "--max-joint-delta",
+                    "0.35",
+                    "--max-step-pos-m",
+                    "0.06",
+                    "--max-step-rot-rad",
+                    "0.50",
+                ]
+            )
+        elif safety == "agile":
             flags.extend(
                 [
                     "--motion-execution",
@@ -271,6 +313,13 @@ def build_server_cmd(
             )
     else:
         flags = list(SAFETY_FLAGS[safety])
+
+    if pace is True:
+        flags = [f for f in flags if f not in ("--pace", "--no-pace")]
+        flags.append("--pace")
+    elif pace is False:
+        flags = [f for f in flags if f not in ("--pace", "--no-pace")]
+        flags.append("--no-pace")
 
     if motion_execution is not None:
         _set_flag_value(flags, "--motion-execution", motion_execution)
@@ -717,8 +766,9 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
             safety = _prompt_choice(
                 "   Select simulation motion/safety tier:",
                 [
-                    ("steady", "steady    Standard stepwise control (default)"),
-                    ("agile", "agile     Smooth wholepath + parallel mode (max_joint_delta=0.45, max_pos=8cm)"),
+                    ("smooth", "smooth    Gentle fluid 1:1 33Hz wholepath S-curve (ramp=0.007, recommended)"),
+                    ("steady", "steady    Standard stepwise control (fast headless)"),
+                    ("agile", "agile     Fast wholepath + parallel mode (max_joint_delta=0.45, max_pos=8cm)"),
                     ("readonly", "readonly  Cameras + joint telemetry only (motors disabled)"),
                 ],
                 default_idx=1,
@@ -729,8 +779,9 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
                 [
                     ("readonly", "readonly  Cameras + joint telemetry only (motors disabled)"),
                     ("smoke", "smoke     Conservative low speed (ramp=0.005, max_pos=2.5cm)"),
-                    ("steady", "steady    Standard tabletop speed (ramp=0.01, max_pos=5cm)"),
-                    ("agile", "agile     Smooth wholepath + parallel mode (ramp=0.015, max_joint_delta=0.45)"),
+                    ("steady", "steady    Standard stepwise tabletop speed (ramp=0.01, max_pos=5cm)"),
+                    ("smooth", "smooth    Gentle fluid wholepath S-curve (ramp=0.007, max_pos=6cm, recommended)"),
+                    ("agile", "agile     Faster wholepath + parallel mode (ramp=0.015, max_joint_delta=0.45)"),
                 ],
                 default_idx=1,
             )
@@ -783,7 +834,7 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
         raw = _pick(key)
         return float(raw) if raw is not None else None
 
-    execution_mode = _pick("EXECUTION_MODE", args.execution_mode, "parallel" if safety == "agile" else None)
+    execution_mode = _pick("EXECUTION_MODE", args.execution_mode, "parallel" if safety in ("smooth", "agile") else None)
     motion_execution = _pick("MOTION_EXECUTION", args.motion_execution)
     ramp_step = _pick_float("RAMP_STEP", args.ramp_step)
     max_joint_delta = _pick_float("MAX_JOINT_DELTA", args.max_joint_delta)
@@ -828,6 +879,7 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
         max_joint_delta=max_joint_delta,
         max_step_pos_m=max_step_pos_m,
         max_step_rot_rad=max_step_rot_rad,
+        pace=args.pace,
     )
 
 
@@ -843,7 +895,7 @@ def _print_plan(
     extras = []
     if cfg.execution_mode:
         extras.append(f"exec={cfg.execution_mode}")
-    effective_motion = cfg.motion_execution or ("wholepath" if cfg.safety == "agile" else None)
+    effective_motion = cfg.motion_execution or ("wholepath" if cfg.safety in ("smooth", "agile") else None)
     if effective_motion:
         extras.append(f"motion={effective_motion}")
     print(f"  safety:    {cfg.safety}" + (f" ({', '.join(extras)})" if extras else ""))
@@ -899,6 +951,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-joint-delta", type=float, default=None, help="Override max IK joint step (rad)")
     parser.add_argument("--max-step-pos-m", type=float, default=None, help="Override max pose step displacement (m)")
     parser.add_argument("--max-step-rot-rad", type=float, default=None, help="Override max pose step rotation (rad)")
+    parser.add_argument(
+        "--pace",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Force 1:1 real-time 33Hz pacing on/off in server.py (smooth sim enables --pace by default)",
+    )
     parser.add_argument("--attach-existing", action="store_true", help="Attach to an already running server.py")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved commands and exit without running")
     parser.add_argument("--validate", action="store_true", help="Run `uni-robot-agent --validate-config` offline")
@@ -971,6 +1029,7 @@ def main(argv: list[str] | None = None) -> int:
             max_joint_delta=cfg.max_joint_delta,
             max_step_pos_m=cfg.max_step_pos_m,
             max_step_rot_rad=cfg.max_step_rot_rad,
+            pace=cfg.pace,
         )
         remote_shell = f"cd {shlex.quote(cfg.remote_repo_dir)} && {shlex.join(remote_server_cmd)}"
         remote_ssh_cmd = ["ssh", "-tt", "-o", "ServerAliveInterval=15", cfg.ssh_host, remote_shell]
@@ -991,6 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
             max_joint_delta=cfg.max_joint_delta,
             max_step_pos_m=cfg.max_step_pos_m,
             max_step_rot_rad=cfg.max_step_rot_rad,
+            pace=cfg.pace,
         )
         server_preview = shlex.join(local_server_cmd)
         remote_ssh_cmd = None

@@ -606,6 +606,33 @@ class DobotXTrainerDirectAdapter:
             )
         return None
 
+    def _check_segment_collision(
+        self,
+        q0_left: np.ndarray | list[float],
+        q0_right: np.ndarray | list[float],
+        q1_left: np.ndarray | list[float],
+        q1_right: np.ndarray | list[float],
+        *,
+        max_check_step_rad: float = 0.08,
+    ) -> tuple[bool, list[str]]:
+        """Check collision along a linear joint segment so large steps cannot graze mid-segment."""
+        ql0 = np.asarray(q0_left, dtype=np.float64)
+        qr0 = np.asarray(q0_right, dtype=np.float64)
+        ql1 = np.asarray(q1_left, dtype=np.float64)
+        qr1 = np.asarray(q1_right, dtype=np.float64)
+        max_delta = max(float(np.max(np.abs(ql1 - ql0))), float(np.max(np.abs(qr1 - qr0))))
+        checks = max(1, int(math.ceil((max_delta - 1e-9) / max(1e-3, float(max_check_step_rad)))))
+        for idx in range(1, checks + 1):
+            alpha = float(idx) / float(checks)
+            ok_col, violations = self._kin.check_collision(
+                ql0 + alpha * (ql1 - ql0),
+                qr0 + alpha * (qr1 - qr0),
+                self._kin_data,
+            )
+            if not ok_col:
+                return False, violations
+        return True, []
+
     def _check_pose_bounds(self, arm: str, target_pose: Pose, cur_pose: Pose) -> str | None:
         ws_err = self._check_workspace_bounds(arm, target_pose)
         if ws_err is not None:
@@ -772,7 +799,7 @@ class DobotXTrainerDirectAdapter:
         total_joint_arc = arc[-1]
         is_multipoint = len(waypoints) > 2
 
-        if self.physical_hardware:
+        if self.physical_hardware or self.pace:
             joint_substeps = (
                 int(math.ceil((total_joint_arc - 1e-9) / self.safety.ramp_step_rad))
                 if self.safety.ramp_step_rad > 0.0
@@ -797,8 +824,16 @@ class DobotXTrainerDirectAdapter:
                 substeps = min(base_ticks, max_ticks)
                 alphas = [float(i) / float(substeps) for i in range(1, substeps + 1)]
         else:
-            substeps = seg_count if is_multipoint else 1
-            alphas = [float(i) / float(substeps) for i in range(1, substeps + 1)]
+            if is_multipoint and total_joint_arc > 0.08:
+                # Match smooth S-curve wholepath dynamics in MuJoCo simulation so rapid
+                # agile twists/retracts do not teleport >25 deg per physics tick.
+                sim_step = max(float(self.safety.ramp_step_rad), 0.03)
+                sim_base = max(seg_count, int(math.ceil((total_joint_arc - 1e-9) / sim_step)))
+                substeps = min(_scurve_tick_count(sim_base), 120)
+                alphas = _scurve_alphas(substeps)
+            else:
+                substeps = seg_count if is_multipoint else 1
+                alphas = [float(i) / float(substeps) for i in range(1, substeps + 1)]
 
         prev_g = dict(g_start)
         for sub_idx, alpha in enumerate(alphas, start=1):
@@ -823,12 +858,12 @@ class DobotXTrainerDirectAdapter:
                     accepted=False,
                     state=post_state,
                     diagnostics={
+                        **extra_diagnostics,
                         "reason": "hardware_step_failed",
                         "errors": errors,
                         "succeeded_channels": succeeded,
                         "ramp_substep": sub_idx,
                         "ramp_substeps": substeps,
-                        **extra_diagnostics,
                     },
                     execution_outcome="partial" if (succeeded or sub_idx > 1) else "unknown",
                     stop_confirmed=not self.physical_hardware,
@@ -836,12 +871,13 @@ class DobotXTrainerDirectAdapter:
                 )
             prev_g = g_sub
 
-        if self.physical_hardware and self.pace and min_duration_s > 0.0 and self.control_frequency_hz > 0.0:
+        if self.pace and min_duration_s > 0.0 and self.control_frequency_hz > 0.0:
             min_ticks = int(math.ceil(float(min_duration_s) * self.control_frequency_hz))
             for _ in range(max(0, min_ticks - substeps)):
                 _, errors = self._send_single_substep(waypoints[-1], g_end, g_end)
                 if errors:
-                    self._operator_recovery_required = True
+                    if self.physical_hardware:
+                        self._operator_recovery_required = True
                     try:
                         self._refresh_measured_state()
                         post_state = self._state_from_cache()
@@ -851,10 +887,10 @@ class DobotXTrainerDirectAdapter:
                     return StepReceipt(
                         accepted=False,
                         state=post_state,
-                        diagnostics={"reason": "hardware_step_failed", "errors": errors, **extra_diagnostics},
+                        diagnostics={**extra_diagnostics, "reason": "hardware_step_failed", "errors": errors},
                         execution_outcome="partial",
-                        stop_confirmed=False,
-                        requires_operator_recovery=True,
+                        stop_confirmed=not self.physical_hardware,
+                        requires_operator_recovery=self.physical_hardware,
                     )
 
         self._steps += max(1, int(step_increment))
@@ -1014,10 +1050,11 @@ class DobotXTrainerDirectAdapter:
                         "ik_rotation_error_rad": round(float(ik["rotation_error_rad"]), 5),
                     }
 
-            ok_col, violations = self._kin.check_collision(
+            ok_col, violations = self._check_segment_collision(
+                cur_state.arms["left"].joints,
+                cur_state.arms["right"].joints,
                 targets["left"]["joints"],
                 targets["right"]["joints"],
-                self._kin_data,
             )
             if not ok_col:
                 return StepReceipt(
@@ -1058,10 +1095,11 @@ class DobotXTrainerDirectAdapter:
                     )
                 targets[arm] = {"joints": q_val.tolist(), "gripper": g_val}
 
-            ok_col, violations = self._kin.check_collision(
+            ok_col, violations = self._check_segment_collision(
+                cur_state.arms["left"].joints,
+                cur_state.arms["right"].joints,
                 targets["left"]["joints"],
                 targets["right"]["joints"],
-                self._kin_data,
             )
             if not ok_col:
                 return StepReceipt(
@@ -1127,7 +1165,12 @@ class DobotXTrainerDirectAdapter:
                             execution_outcome="none",
                             stop_confirmed=True,
                         )
-                ok_col, violations = self._kin.check_collision(q_targets["left"], q_targets["right"], self._kin_data)
+                ok_col, violations = self._check_segment_collision(
+                    cur_q["left"],
+                    cur_q["right"],
+                    q_targets["left"],
+                    q_targets["right"],
+                )
                 if not ok_col:
                     return StepReceipt(
                         accepted=False,
@@ -1237,7 +1280,12 @@ class DobotXTrainerDirectAdapter:
                     q_seg[arm] = np.asarray(ik["joints"], dtype=np.float64)
 
                 if seg_fail is None:
-                    ok_col, violations = self._kin.check_collision(q_seg["left"], q_seg["right"], self._kin_data)
+                    ok_col, violations = self._check_segment_collision(
+                        waypoints[-1]["left"],
+                        waypoints[-1]["right"],
+                        q_seg["left"],
+                        q_seg["right"],
+                    )
                     if not ok_col:
                         seg_fail = (
                             "collision_rejected",

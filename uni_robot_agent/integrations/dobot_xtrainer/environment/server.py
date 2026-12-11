@@ -393,6 +393,12 @@ def main() -> None:
         help="Smoothly interpolate to XTRAINER_RESET_POSE on startup in direct --execute mode (matches X-Trainer-Pi05-Lerobot)",
     )
     parser.add_argument(
+        "--pace",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Pace ServoJ substeps to real-time --control-hz (default: on for physical hardware, off for fast sim/fake; pass --pace in --mujoco for 1:1 real-time smooth motion)",
+    )
+    parser.add_argument(
         "--max-episode-steps",
         type=int,
         default=0,
@@ -437,6 +443,9 @@ def main() -> None:
         }
         physical = True
         pace = True
+
+    if args.pace is not None:
+        pace = bool(args.pace)
 
     if args.mode == "direct":
         cal_manifest = (
