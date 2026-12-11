@@ -1090,7 +1090,14 @@ class DobotXTrainerMuJoCoSimulator:
             lifted_ok = lifted_max_z >= float(init_xyz[2]) + 0.055
             beads_ok = len(beads_in_bowl) >= min_beads
             success = bool(
-                beads_ok and cup_upright and resting_on_table and settled and released and lifted_ok and had_contact
+                beads_ok
+                and cup_upright
+                and resting_on_table
+                and settled
+                and released
+                and lifted_ok
+                and had_contact
+                and arms_satisfied
             )
             return {
                 "type": "pour_into_bowl",
@@ -1145,6 +1152,7 @@ class DobotXTrainerMuJoCoSimulator:
                 and lifted
                 and had_contact
                 and len(drawer_arms) >= 1
+                and arms_satisfied
             )
             return {
                 "type": "drawer_store",
@@ -1192,7 +1200,14 @@ class DobotXTrainerMuJoCoSimulator:
             settled = speed_mps < 0.06
             lifted_ok = lifted_max_z >= float(init_xyz[2]) + 0.050
             success = bool(
-                aligned_xy and seated_z and upright and settled and released and lifted_ok and had_contact
+                aligned_xy
+                and seated_z
+                and upright
+                and settled
+                and released
+                and lifted_ok
+                and had_contact
+                and arms_satisfied
             )
             return {
                 "type": "peg_in_hole",

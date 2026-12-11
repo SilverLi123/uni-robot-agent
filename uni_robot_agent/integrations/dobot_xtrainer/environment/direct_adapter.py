@@ -825,11 +825,15 @@ class DobotXTrainerDirectAdapter:
                 alphas = [float(i) / float(substeps) for i in range(1, substeps + 1)]
         else:
             if is_multipoint and total_joint_arc > 0.08:
-                # Match smooth S-curve wholepath dynamics in MuJoCo simulation so rapid
-                # agile twists/retracts do not teleport >25 deg per physics tick.
-                sim_step = max(float(self.safety.ramp_step_rad), 0.03)
+                # Match smooth S-curve wholepath dynamics in MuJoCo simulation without wall-clock sleep.
+                sim_step = (
+                    min(0.03, max(0.007, float(self.safety.ramp_step_rad)))
+                    if self.safety.ramp_step_rad > 0.0
+                    else 0.03
+                )
                 sim_base = max(seg_count, int(math.ceil((total_joint_arc - 1e-9) / sim_step)))
-                substeps = min(_scurve_tick_count(sim_base), 120)
+                max_sim_ticks = max(int(self.safety.ramp_max_steps), 120)
+                substeps = min(_scurve_tick_count(sim_base), max_sim_ticks)
                 alphas = _scurve_alphas(substeps)
             else:
                 substeps = seg_count if is_multipoint else 1

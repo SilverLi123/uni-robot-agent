@@ -10,6 +10,7 @@ without importing MuJoCo or hardware drivers.
 from __future__ import annotations
 
 import argparse
+import ast
 from dataclasses import dataclass
 from datetime import datetime
 import http.client
@@ -236,11 +237,58 @@ def _clean_setting(val: str | None) -> str | None:
     return stripped
 
 
-def default_task_for(env: str, safety: str) -> str:
+def load_mujoco_preset_instructions(
+    scene_path: Path = REPO_ROOT / "uni_robot_agent" / "integrations" / "dobot_xtrainer" / "sim" / "scene.py",
+) -> dict[str, str]:
+    """Read `TASK_PRESETS[*].default_instruction` from `scene.py` via AST without importing MuJoCo."""
+    if not scene_path.is_file():
+        return {}
+    try:
+        tree = ast.parse(scene_path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return {}
+
+    instructions: dict[str, str] = {}
+    for node in tree.body:
+        target_name: str | None = None
+        dict_node: ast.expr | None = None
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target_name = node.target.id
+            dict_node = node.value
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target_name = node.targets[0].id
+            dict_node = node.value
+        if target_name != "TASK_PRESETS" or not isinstance(dict_node, ast.Dict):
+            continue
+        for key_node, val_node in zip(dict_node.keys, dict_node.values):
+            if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str):
+                continue
+            if not isinstance(val_node, ast.Call):
+                continue
+            for kw in val_node.keywords:
+                if kw.arg == "default_instruction":
+                    try:
+                        text = ast.literal_eval(kw.value)
+                    except (ValueError, TypeError):
+                        break
+                    if isinstance(text, str) and text.strip():
+                        instructions[key_node.value] = text.strip()
+                    break
+        break
+    return instructions
+
+
+def default_task_for(env: str, safety: str, preset: str | None = None) -> str:
     if safety == "readonly":
         return DEFAULT_TASKS["readonly"]
-    if env in ("fake", "sim"):
-        return DEFAULT_TASKS[env]
+    if env == "sim":
+        if preset:
+            preset_task = load_mujoco_preset_instructions().get(preset)
+            if preset_task:
+                return preset_task
+        return DEFAULT_TASKS["sim"]
+    if env == "fake":
+        return DEFAULT_TASKS["fake"]
     return DEFAULT_TASKS.get(safety, DEFAULT_TASKS["steady"])
 
 
@@ -283,7 +331,6 @@ def build_server_cmd(
         if safety == "smooth":
             flags.extend(
                 [
-                    "--pace",
                     "--motion-execution",
                     "wholepath",
                     "--ramp-step",
@@ -766,7 +813,7 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
             safety = _prompt_choice(
                 "   Select simulation motion/safety tier:",
                 [
-                    ("smooth", "smooth    Gentle fluid 1:1 33Hz wholepath S-curve (ramp=0.007, recommended)"),
+                    ("smooth", "smooth    Gentle fluid wholepath S-curve (ramp=0.007, pass --pace for 1:1 real-time)"),
                     ("steady", "steady    Standard stepwise control (fast headless)"),
                     ("agile", "agile     Fast wholepath + parallel mode (max_joint_delta=0.45, max_pos=8cm)"),
                     ("readonly", "readonly  Cameras + joint telemetry only (motors disabled)"),
@@ -841,7 +888,7 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
     max_step_pos_m = _pick_float("MAX_STEP_POS_M", args.max_step_pos_m)
     max_step_rot_rad = _pick_float("MAX_STEP_ROT_RAD", args.max_step_rot_rad)
 
-    default_task = default_task_for(env, safety)
+    default_task = default_task_for(env, safety, preset=preset)
     task = _clean_setting(args.task)
     if interactive and not task:
         entered = input(f"\n4) Task instruction (Enter for default):\n   [{default_task}]\n> ").strip()
@@ -955,7 +1002,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--pace",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Force 1:1 real-time 33Hz pacing on/off in server.py (smooth sim enables --pace by default)",
+        help="Force 1:1 real-time 33Hz pacing on/off in server.py (off by default for fast headless sim/fake)",
     )
     parser.add_argument("--attach-existing", action="store_true", help="Attach to an already running server.py")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved commands and exit without running")
