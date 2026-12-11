@@ -155,6 +155,7 @@ class LaunchConfig:
     output_root: Path
     execution_mode: str | None = None
     motion_execution: str | None = None
+    tool_return_mode: str = "background"
     ramp_step: float | None = None
     max_joint_delta: float | None = None
     max_step_pos_m: float | None = None
@@ -431,7 +432,7 @@ def build_agent_cmd_and_env(
         "--model",
         cfg.model,
         "--tool-return-mode",
-        "immediate",
+        cfg.tool_return_mode,
         "--episode-timeout-s",
         str(cfg.timeout_s),
     ]
@@ -836,6 +837,7 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
 
     execution_mode = _pick("EXECUTION_MODE", args.execution_mode, "parallel" if safety in ("smooth", "agile") else None)
     motion_execution = _pick("MOTION_EXECUTION", args.motion_execution)
+    tool_return_mode = _pick("TOOL_RETURN_MODE", args.tool_return_mode, "background") or "background"
     ramp_step = _pick_float("RAMP_STEP", args.ramp_step)
     max_joint_delta = _pick_float("MAX_JOINT_DELTA", args.max_joint_delta)
     max_step_pos_m = _pick_float("MAX_STEP_POS_M", args.max_step_pos_m)
@@ -875,6 +877,7 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
         output_root=DEFAULT_OUTPUT_ROOT,
         execution_mode=execution_mode,
         motion_execution=motion_execution,
+        tool_return_mode=tool_return_mode,
         ramp_step=ramp_step,
         max_joint_delta=max_joint_delta,
         max_step_pos_m=max_step_pos_m,
@@ -946,6 +949,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-turns", type=int, default=0, help="Max agent turns (0 = unlimited)")
     parser.add_argument("--timeout", type=int, default=0, help="Episode timeout seconds (0 = unlimited, default: 0)")
     parser.add_argument("--execution-mode", choices=("parallel", "replanning"), default=None, help="Override tool executor mode")
+    parser.add_argument(
+        "--tool-return-mode",
+        choices=("immediate", "background"),
+        default=None,
+        help="override tool return mode (default: TOOL_RETURN_MODE, else the CLI default 'background')",
+    )
     parser.add_argument("--motion-execution", choices=("stepwise", "wholepath"), default=None, help="Override Direct trajectory mode")
     parser.add_argument("--ramp-step", type=float, default=None, help="Override ServoJ ramp step (rad/tick)")
     parser.add_argument("--max-joint-delta", type=float, default=None, help="Override max IK joint step (rad)")
