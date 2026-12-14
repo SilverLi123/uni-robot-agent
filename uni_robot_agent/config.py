@@ -251,7 +251,7 @@ class AgentConfig(BaseModel):
     provider_url: str | None = None
     provider_profile: str | None = None
     api_key: str | None = Field(default=None, exclude=True, repr=False)
-    provider_timeout_s: int = Field(default=600, gt=0)
+    provider_timeout_s: int = Field(default=300, gt=0)
     provider_retries: int = Field(default=2, ge=0)
     provider_retry_backoff_s: int = Field(default=5, ge=0)
     model_parallel_tool_calls: bool = True
