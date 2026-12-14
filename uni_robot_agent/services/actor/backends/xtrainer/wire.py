@@ -360,7 +360,7 @@ def loads(buffer: bytes, *, max_payload_bytes: int = MAX_PAYLOAD_BYTES) -> dict[
 
 
 def preprocess_top_image(image: np.ndarray) -> np.ndarray:
-    """Match X-Trainer-Pi05-Lerobot top-camera 20% border crop, resize, and 180-deg flip."""
+    """Match X-Trainer-Pi05-Lerobot top-camera 20% border crop and resize (frame arrives already upright)."""
     array = np.asarray(image)
     if array.dtype != np.uint8 or array.ndim != 3 or array.shape[2] != 3:
         raise ValueError(f"Top camera image must be uint8 HxWx3, got {array.dtype} {array.shape}")
@@ -374,7 +374,7 @@ def preprocess_top_image(image: np.ndarray) -> np.ndarray:
         Image.fromarray(cropped).resize((width, height), Image.Resampling.BILINEAR),
         dtype=np.uint8,
     )
-    return np.ascontiguousarray(resized[::-1, ::-1])
+    return np.ascontiguousarray(resized)
 
 
 def encode_jpeg_rgb(image: np.ndarray, quality: int = 85) -> dict[str, Any]:

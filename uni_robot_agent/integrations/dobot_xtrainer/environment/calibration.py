@@ -111,6 +111,21 @@ def _optical_transform_from_look(
     return mat.tolist()
 
 
+def rotate_camera_calibration_180(
+    intrinsic_K: list[list[float]] | np.ndarray,
+    T_mount_from_optical: list[list[float]] | np.ndarray,
+    *,
+    width: int = DEFAULT_IMAGE_WIDTH,
+    height: int = DEFAULT_IMAGE_HEIGHT,
+) -> tuple[list[list[float]], np.ndarray]:
+    """Rotate pinhole intrinsics and OpenCV optical extrinsics 180 deg in-plane around +Z_opt."""
+    k = np.asarray(intrinsic_K, dtype=np.float64).copy()
+    k[0, 2] = float(width - 1) - float(k[0, 2])
+    k[1, 2] = float(height - 1) - float(k[1, 2])
+    t = np.asarray(T_mount_from_optical, dtype=np.float64) @ np.diag([-1.0, -1.0, 1.0, 1.0])
+    return k.tolist(), t
+
+
 def _pinhole_intrinsics_matrix(
     width: int = DEFAULT_IMAGE_WIDTH,
     height: int = DEFAULT_IMAGE_HEIGHT,
@@ -495,6 +510,14 @@ def convert_easy_handeye2_calibrations(
     t_r6_right_opt = t_mj_r6_from_l2_6 @ right["transform"] @ t_link_opt
 
     k_mat = _pinhole_intrinsics_matrix(width=width, height=height, fovy_deg=fovy_deg)
+    top_k_mat = [list(row) for row in k_mat]
+    if float(t_world_top_opt[2, 1]) > 0.0:
+        top_k_mat, t_world_top_opt = rotate_camera_calibration_180(
+            top_k_mat,
+            t_world_top_opt,
+            width=width,
+            height=height,
+        )
     cad_base = default_cad_calibration_manifest(station_id=station_id)
     resolved_tcp = cad_base.gripper.nominal_tcp_offset_m if nominal_tcp_offset_m is None else float(nominal_tcp_offset_m)
     resolved_tip = max(
@@ -530,7 +553,7 @@ def convert_easy_handeye2_calibrations(
                 mount_frame="world",
                 width=width,
                 height=height,
-                intrinsic_K=k_mat,
+                intrinsic_K=top_k_mat,
                 T_mount_from_optical=t_world_top_opt.tolist(),
             ),
             "left_wrist": CameraCalibration(

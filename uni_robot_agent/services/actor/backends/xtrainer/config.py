@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from uni_robot_agent.services.actor.contracts import ActorField, ActorProfile
 
 CAMERAS = ["top", "left_wrist", "right_wrist"]
-IMAGE_CONVENTION = "RGB HWC; top camera cropped 20% and rotated 180 deg by the xtrainer actor backend"
+IMAGE_CONVENTION = "RGB HWC; top camera arrives upright from the environment and is cropped 20% by the xtrainer actor backend"
 
 
 def default_xtrainer_profile(*, action_horizon: int = 50, control_frequency_hz: float = 33.0) -> ActorProfile:

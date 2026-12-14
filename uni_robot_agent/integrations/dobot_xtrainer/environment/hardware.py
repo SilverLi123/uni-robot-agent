@@ -686,7 +686,11 @@ class RealSenseCamera:
         image = np.asarray(self._camera.read_latest(max_age_ms=100))
         if image.ndim != 3 or image.shape[2] != 3:
             raise RuntimeError(f"Expected HxWx3 RGB frame, got {image.shape}")
-        return image.astype(np.uint8, copy=False)
+        rgb = image.astype(np.uint8, copy=False)
+        if self.config.name == "top":
+            # Physical gantry top D405 is mounted 180 deg inverted; match canonical upright optical frame.
+            rgb = rgb[::-1, ::-1]
+        return np.ascontiguousarray(rgb, dtype=np.uint8)
 
     def close(self) -> None:
         cam, self._camera = self._camera, None

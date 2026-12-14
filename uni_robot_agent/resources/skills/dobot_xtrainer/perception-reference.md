@@ -13,15 +13,15 @@ orientations from scratch.
 
 - Work surface: flat tabletop at `z = 0.0 m`.
 - Arm mounts: `left` arm mounted at `y = +0.53 m` (`y > 0`), `right` arm mounted at `y = -0.53 m` (`y < 0`).
-- Horizontal axes: `+X` points toward the robot base / operator side (bottom of `top` view); `-X` points across the table away from the bases (top of `top` view). `+Y` points toward the `left` arm base; `-Y` points toward the `right` arm base.
+- Horizontal axes: `+X` points toward the robot base / operator side (top of `top` view); `-X` points across the table away from the bases (bottom of `top` view). `+Y` points toward the `left` arm base (left side of `top` view); `-Y` points toward the `right` arm base (right side of `top` view).
 
 ## Verified camera-to-world axis mappings
 
 From the station hand-eye calibration at `XTRAINER_RESET_POSE`:
 
 - **`top` camera** (gantry overhead near `[-0.45, +0.06, +0.91] m`, tilted ~26.5 deg forward looking down):
-  - **`+col` (image right) ≈ world `+Y`**: the `left` arm appears on the **right** side of `top`; the `right` arm appears on the **left** side.
-  - **`+row` (image down) ≈ world `+X`**: bottom of `top` is closer to the robot bases (`+X`); top of `top` is farther across the table (`-X`).
+  - **`+col` (image right) ≈ world `-Y`**: the `left` arm appears on the **left** side of `top`; the `right` arm appears on the **right** side.
+  - **`+row` (image down) ≈ world `-X`**: top of `top` is closer to the robot bases (`+X`); bottom of `top` is farther across the table (`-X`).
 - **`left_wrist` at reset (`yaw = 0`)**:
   - Camera origin sits ~6.8 cm inward toward `-Y` and ~14.4 cm above `left_grasp_site`.
   - `+col` ≈ world `-X`; `+row` ≈ world `+Y`.
