@@ -30,7 +30,7 @@ def tool_policies():
 
 
 def tool_specs(arms, *, opening_models=None, profiles=MOTION_PROFILES, normalized_opening_tolerance=None,
-               execution="stepwise"):
+               execution="stepwise", has_tactile=False):
     opening_models = opening_models or {}
     wholepath = execution == "wholepath"
     when = "once after the path" if wholepath else "within the same max_steps budget"
@@ -77,11 +77,12 @@ def tool_specs(arms, *, opening_models=None, profiles=MOTION_PROFILES, normalize
         for name, limits in profiles.items()
     )
     move_targets_schema = targets({"pose": POSE6, opening_key: opening}, ("pose",))
+    arm_cameras_desc = "participating arms' wrists and tactile cameras" if has_tactile else "participating arms' wrists"
     specs = [
         ToolSpec("move",
             "Move coordinated arms to absolute world grasp-site poses [x,y,z,roll,pitch,yaw], in metres and fixed-axis XYZ radians (R=Rz(yaw)@Ry(pitch)@Rx(roll)). All six values are required; both position and orientation are checked against the original goal and its tolerances. Copy the measured orientation to translate without reorienting, or the measured position to rotate in place. Omitted gripper preserves the previous command; a supplied opening applies during motion, not after arrival. "
             "Supply either `targets` (single stage) OR `waypoints` (1..6 sequential target stages executed in order in one call, stopping immediately if any stage does not finish cleanly; mutually exclusive with `targets`). "
-            f"Profiles: {profiles}. Profiles add no offset. Tolerances define final arrival around the original goal. {waypoint_recovery}Position and orientation interpolate together; one goal does not express 'move then rotate'. Use separate calls and inspect completed feedback before dependent actions. {rotation_budget}These are target bounds, not collision guarantees. Unlisted arms hold; target list order is not a sequence. Inspect feedback.pose_reached, targets_reached, per-arm opening_reached, steps_executed and stop_reason. {tracking}{after_arrival} opening_stalled/opening_unavailable are not target completion or contact evidence. Omitted opening retains the complete drive intent without requiring a held object to close to zero. Pose arrival is not object contact. Returns state, feedback, snapshot_id and final RGB images from the first scene camera and participating arms' wrists when available." + path,
+            f"Profiles: {profiles}. Profiles add no offset. Tolerances define final arrival around the original goal. {waypoint_recovery}Position and orientation interpolate together; one goal does not express 'move then rotate'. Use separate calls and inspect completed feedback before dependent actions. {rotation_budget}These are target bounds, not collision guarantees. Unlisted arms hold; target list order is not a sequence. Inspect feedback.pose_reached, targets_reached, per-arm opening_reached, steps_executed and stop_reason. {tracking}{after_arrival} opening_stalled/opening_unavailable are not target completion or contact evidence. Omitted opening retains the complete drive intent without requiring a held object to close to zero. Pose arrival is not object contact. Returns state, feedback, snapshot_id and final RGB images from the first scene camera and {arm_cameras_desc} when available." + path,
             schema({"profile": {"type": "string", "enum": list(MOTION_PROFILES), "default": "standard"},
                     "targets": move_targets_schema,
                     "waypoints": {"type": "array", "minItems": 1, "maxItems": 6, "items": move_targets_schema,
@@ -89,7 +90,7 @@ def tool_specs(arms, *, opening_models=None, profiles=MOTION_PROFILES, normalize
                     "max_steps": budget, "position_tolerance_m": position_tolerance,
                     "orientation_tolerance_rad": orientation_tolerance}, ())),
         *[ToolSpec(name,
-            f"{verb} selected grippers while {holding}. Reports executed control steps and measured opening; object attachment or release must be verified from observations. Returns snapshot_id and final RGB images from the first scene camera and participating arms' wrists when available; inspect the object effect. Shared control-step budget 1..12; unlisted arms hold.",
+            f"{verb} selected grippers while {holding}. Reports executed control steps and measured opening; object attachment or release must be verified from observations. Returns snapshot_id and final RGB images from the first scene camera and {arm_cameras_desc} when available; inspect the object effect. Shared control-step budget 1..12; unlisted arms hold.",
             schema({"targets": targets({"opening_m": opening} if opening_models and name == "release" else {}), "steps": {"type": "integer", "minimum": 1, "maximum": 12, "default": 6}}, ("targets",)))
           for name, verb in (("grasp", "Close"), ("release", "Open"))],
         ToolSpec("hold",
@@ -145,11 +146,13 @@ class GripperTools(ToolProvider):
 
     def _bind_tools(self):
         metadata = self.episode.description.environment.metadata
+        cameras = self.episode.description.environment.cameras
         specs = tool_specs([arm.name for arm in self.episode.description.environment.arms],
                            opening_models=self.opening_models,
                            profiles=motion_profiles(metadata.get("motion_profiles")),
                            normalized_opening_tolerance=normalized_opening_tolerance(metadata),
-                           execution=motion_execution(metadata))
+                           execution=motion_execution(metadata),
+                           has_tactile=any(camera.role == "tactile" for camera in cameras))
         return bind_tools([spec for spec in specs if spec.name in self.names], provider_id=self.provider_id,
                           handlers={name: getattr(self, name) for name in self.names}, invoke=self.invoke)
 
@@ -300,10 +303,11 @@ class GripperTools(ToolProvider):
     def _action_cameras(self, arms):
         cameras = self.episode.description.environment.cameras
         scene = [camera.name for camera in cameras if camera.role == "scene"]
-        wrists = [camera.name for camera in cameras
-                  if camera.role == "wrist" and (len(self.episode.description.environment.arms) == 1
-                                                 or any(arm in camera.name for arm in arms))]
-        return scene[:1] + wrists or [camera.name for camera in cameras[:1]]
+        attached = [camera.name for camera in cameras
+                    if camera.role in ("wrist", "tactile")
+                    and (len(self.episode.description.environment.arms) == 1
+                         or any(arm in camera.name for arm in arms))]
+        return scene[:1] + attached or [camera.name for camera in cameras[:1]]
 
     def _gripper(self, targets, action, steps):
         if action == "grasp" and any(set(target) != {"arm"} for target in targets):
