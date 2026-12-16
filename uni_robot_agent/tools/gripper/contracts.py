@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from uni_robot_agent.services.environment.contracts import (
     Contract,
@@ -54,11 +54,30 @@ def motion_profiles(overrides: Mapping[str, Any] | None = None) -> dict[str, Mot
 
 
 class MoveRequest(Contract):
-    targets: list[MoveTarget] = Field(min_length=1)
+    targets: list[MoveTarget] | None = None
+    waypoints: list[list[MoveTarget]] | None = None
     profile: Profile = "standard"
     max_steps: int = Field(default=24, ge=1, le=24, strict=True)
     position_tolerance_m: FiniteFloat | None = Field(default=None, ge=0.001, le=0.1)
     orientation_tolerance_rad: FiniteFloat | None = Field(default=None, ge=0.02, le=0.5)
+
+    @model_validator(mode="after")
+    def _validate_targets_or_waypoints(self) -> MoveRequest:
+        has_targets = self.targets is not None
+        has_waypoints = self.waypoints is not None
+        if has_targets == has_waypoints:
+            raise ValueError("Specify exactly one of targets or waypoints")
+        if has_targets:
+            assert self.targets is not None
+            if len(self.targets) < 1:
+                raise ValueError("targets must contain at least 1 MoveTarget")
+        if has_waypoints:
+            assert self.waypoints is not None
+            if not 1 <= len(self.waypoints) <= 6:
+                raise ValueError("waypoints must contain 1..6 stages")
+            if any(len(stage) < 1 for stage in self.waypoints):
+                raise ValueError("Each waypoint stage must contain at least 1 MoveTarget")
+        return self
 
     def parameters(self, profiles: Mapping[str, MotionParameters] = MOTION_PROFILES) -> MotionParameters:
         defaults = profiles[self.profile]

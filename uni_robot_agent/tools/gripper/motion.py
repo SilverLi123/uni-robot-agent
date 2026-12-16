@@ -288,6 +288,70 @@ class MotionExecutor:
         return motions, unsafe
 
     def move(self, request: MoveRequest) -> dict:
+        if request.waypoints is None:
+            return self._move_single_stage(request)
+        incomplete_stops = {
+            "planning_rejected",
+            "unsafe_motion",
+            "tracking_interrupted",
+            "native_end",
+            "operator_recovery_required",
+            "reachable_prefix",
+        }
+        waypoint_results: list[dict[str, Any]] = []
+        waypoints_completed = 0
+        total_steps_executed = 0
+        total_native_steps = 0
+        no_execution = True
+        last_fb: dict[str, Any] = {}
+        total_stages = len(request.waypoints)
+        for idx, stage in enumerate(request.waypoints, start=1):
+            stage_req = MoveRequest(
+                targets=stage,
+                profile=request.profile,
+                max_steps=request.max_steps,
+                position_tolerance_m=request.position_tolerance_m,
+                orientation_tolerance_rad=request.orientation_tolerance_rad,
+            )
+            stage_fb = self._move_single_stage(stage_req)
+            stage_steps = int(stage_fb.get("steps_executed", 0))
+            stage_native = int(stage_fb.get("executed_native_steps", 0))
+            stage_no_exec = bool(stage_fb.get("no_execution", stage_steps == 0 and stage_native == 0))
+            total_steps_executed += stage_steps
+            total_native_steps += stage_native
+            no_execution = no_execution and stage_no_exec
+            stage_ok = (
+                bool(stage_fb.get("pose_reached"))
+                and stage_fb.get("targets_reached") is not False
+                and stage_fb.get("stop_reason") not in incomplete_stops
+            )
+            if stage_ok:
+                waypoints_completed += 1
+            waypoint_results.append(
+                {
+                    "stage": idx,
+                    "stop_reason": stage_fb.get("stop_reason"),
+                    "pose_reached": stage_fb.get("pose_reached"),
+                    "targets_reached": stage_fb.get("targets_reached"),
+                    "steps_executed": stage_steps,
+                    "executed_native_steps": stage_native,
+                }
+            )
+            last_fb = stage_fb
+            if not stage_ok or self._state().ended:
+                break
+        return {
+            **last_fb,
+            "steps_executed": total_steps_executed,
+            "executed_native_steps": total_native_steps,
+            "no_execution": no_execution,
+            "waypoints_completed": waypoints_completed,
+            "waypoints_requested": total_stages,
+            "waypoint_results": waypoint_results,
+        }
+
+    def _move_single_stage(self, request: MoveRequest) -> dict:
+        assert request.targets is not None
         if self.wholepath:
             return self._move_wholepath(request)
         targets = {target.arm: target for target in request.targets}
@@ -425,6 +489,7 @@ class MotionExecutor:
 
     def _move_wholepath(self, request: MoveRequest) -> dict:
         """One preflighted path for every arm; the environment monitors it, the program checks arrival once."""
+        assert request.targets is not None
         metadata = self.backend.description.metadata
         targets = {target.arm: target for target in request.targets}
         participants = self._participants(list(targets))

@@ -29,7 +29,13 @@ When one arm suspends a bin/container while the other arm inserts or drops an ob
 
 ## Motion budgets (`max_steps`), J6 limits, and Direct grippers
 
-- **Step budgets**: Long cross-table moves or simultaneous translation + `90–180 deg` yaw rotations regularly exceed `max_steps=24`. Use `max_steps=40..60` for long moves or split large yaw rotations and translations into separate calls near obstacles.
+- **Step budgets**: Long cross-table moves or simultaneous translation + `90–180 deg` yaw rotations regularly exceed a single `max_steps=24` stage. Use `max_steps=24` per stage and chain long multi-segment moves with `move(waypoints=[...])` (or split large yaw rotations and translations near obstacles).
 - **Cable-safe wrist limit**: J6 is limited to `±110 deg` (`±1.92 rad`) around `XTRAINER_RESET_POSE` (`left j6 in [-0.35, +3.49]`, `right j6 in [-3.49, +0.35]`). Use re-grasp cycles for multi-turn rotations.
 - **Direct grippers**: Full-stroke `grasp` and `release` succeed in a **single call** (`max_gripper_delta=1.0`, `0.1/tick` physical ramping, preload preserved automatically during transport). Do not chain artificial partial `release` steps just to close or open.
 - **Return to reset**: Read the initial posture from `view_env_state(step=0)` (or `XTRAINER_RESET_POSE`), lift vertically clear of objects/bins before returning, and explicitly reset **both** arms when requested.
+
+## Fast low-turn execution
+
+- **Chain obstacle-free multi-stage trajectories**: Use `move(waypoints=[stage1, stage2, ...])` to execute up to 6 sequential stages in a single tool call—for example `[pre-grasp, descend]`, `[lift, transit-over-bin, lower]`, or `[lift-clear, both-arms-reset]`. Each stage shares `profile` and `max_steps` (up to `24`), stops early on any blocked/unreached stage, and saves an entire LLM round-trip per merged move.
+- **Move both arms together when paths stay clear**: Combine simultaneous non-crossing arm motions into one `move(targets=[left, right])` call instead of two serial calls.
+- **Avoid redundant `capture_scene` calls**: Every `move`, `grasp`, and `release` already returns fresh `snapshot_id`, `top`, and active wrist images; call `capture_scene` only when you need an uninvolved camera or a fresh pose before planning.

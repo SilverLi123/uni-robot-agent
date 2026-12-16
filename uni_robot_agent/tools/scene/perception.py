@@ -25,8 +25,17 @@ def snapshot_images(client, manifest, cameras=None, *, mirror):
     selected = list(available) if cameras is None else cameras
     if not selected or len(set(selected)) != len(selected) or not set(selected) <= set(available):
         raise RequestRejected("Requested cameras must be distinct and available in the recorded snapshot")
-    return [ImageAttachment(mirror.store.read_bytes(mirror.mirror_ref(available[name]["rgb"])["artifact_id"]),
-                            mime_type="image/png", name=name) for name in selected]
+    attachments = []
+    for name in selected:
+        ref = mirror.mirror_ref(available[name]["rgb"])
+        attachments.append(
+            ImageAttachment(
+                mirror.store.read_bytes(ref["artifact_id"]),
+                mime_type=ref.get("media_type") or "image/png",
+                name=name,
+            )
+        )
+    return attachments
 
 
 def snapshot_metadata(manifest, cameras, *, mirror):
@@ -154,9 +163,9 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, prompt=None
             quality = mask_geometry_quality(geometry, workspace_bounds=episode.description.environment.metadata.get("workspace_bounds"))
             payload.update(geometry=geometry, geometry_valid=quality["valid"], geometry_quality=quality)
     buffer = BytesIO()
-    overlay.save(buffer, format="PNG")
+    overlay.save(buffer, format="JPEG", quality=88, subsampling=0)
     data = buffer.getvalue()
-    ref = episode.artifacts.put_bytes(data, "image/png")
+    ref = episode.artifacts.put_bytes(data, "image/jpeg")
     source_calibration = snapshot_metadata(manifest, [camera], mirror=mirror)["camera_calibration"][camera]
     overlay_calibration = {
         **source_calibration,
@@ -169,7 +178,7 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, prompt=None
         "source_camera": camera,
         "image_cameras": ["locate_overlay"],
     })
-    return ToolOutput(extra=round_physical(payload), images=[ImageAttachment(data, name="locate_overlay")])
+    return ToolOutput(extra=round_physical(payload), images=[ImageAttachment(data, mime_type="image/jpeg", name="locate_overlay")])
 
 
 def _artifact_path(mirror, reference):
@@ -199,10 +208,10 @@ def _triangulate(episode, snapshot_id, observations, cameras):
         draw = ImageDraw.Draw(overlay)
         draw.ellipse((col - 4, row - 4, col + 4, row + 4), outline="red", width=2)
         buffer = BytesIO()
-        overlay.save(buffer, format="PNG")
+        overlay.save(buffer, format="JPEG", quality=88, subsampling=0)
         data = buffer.getvalue()
-        overlays[name] = {"artifact_id": episode.artifacts.put_bytes(data, "image/png")["artifact_id"]}
-        images.append(ImageAttachment(data, name=f"triangulate_{name}"))
+        overlays[name] = {"artifact_id": episode.artifacts.put_bytes(data, "image/jpeg")["artifact_id"]}
+        images.append(ImageAttachment(data, mime_type="image/jpeg", name=f"triangulate_{name}"))
     return ToolOutput(extra=round_physical({
         "method": "triangulate", "snapshot_id": snapshot_id, "state_version": manifest["state_version"],
         "coordinate_order": "row_col", "observations": observations, "geometry": geometry,

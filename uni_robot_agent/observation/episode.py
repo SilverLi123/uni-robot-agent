@@ -81,8 +81,10 @@ def _attach_images(handler, root):
         output = handler(*args, **kwargs)
         snapshot = output.extra.get("observation")
         if snapshot:
+            mime_map = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".png": "image/png"}
             for name, path in snapshot["image_paths"].items():
-                output.images.append(ImageAttachment(data=Path(path).read_bytes(), name=name, mime_type="image/png"))
+                mime = mime_map.get(Path(path).suffix.lower(), "image/png")
+                output.images.append(ImageAttachment(data=Path(path).read_bytes(), name=name, mime_type=mime))
             output.extra["observation"] = _public_reference(snapshot, root)
         for item in output.extra.get("observations", []):
             item["observation"] = _public_reference(item["observation"], root)

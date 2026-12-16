@@ -869,9 +869,17 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
     provider_url = _pick("UNI_ROBOT_AGENT_PROVIDER_URL")
     api_key = _pick("UNI_ROBOT_AGENT_API_KEY")
     codex_web_search = _pick("CODEX_WEB_SEARCH", default="disabled") or "disabled"
-    context_policy = _pick("CONTEXT_POLICY", default="identity") or "identity"
+    default_ctx_policy = "observation_window" if (backend != "agy_cli" and provider_url) else "identity"
+    context_policy = _pick("CONTEXT_POLICY", args.context_policy, default_ctx_policy) or default_ctx_policy
     horizon_raw = _pick("CONTEXT_OBSERVATION_HORIZON")
-    horizon = int(horizon_raw) if horizon_raw and horizon_raw.isdigit() else None
+    if args.context_horizon is not None:
+        horizon = int(args.context_horizon)
+    elif horizon_raw and horizon_raw.isdigit():
+        horizon = int(horizon_raw)
+    elif context_policy == "observation_window":
+        horizon = 3
+    else:
+        horizon = None
     ssh_host = _pick("DOBOT_SSH_HOST", args.ssh_host)
     remote_repo_dir = _pick("DOBOT_REPO_DIR", args.remote_repo_dir)
     robot_id = _pick("ROBOT_ID", default="dobot-xtrainer-01") or "dobot-xtrainer-01"
@@ -996,6 +1004,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-turns", type=int, default=0, help="Max agent turns (0 = unlimited)")
     parser.add_argument("--timeout", type=int, default=0, help="Episode timeout seconds (0 = unlimited, default: 0)")
     parser.add_argument("--execution-mode", choices=("parallel", "replanning"), default=None, help="Override tool executor mode")
+    parser.add_argument(
+        "--context-policy",
+        choices=("identity", "observation_window", "sliding_window"),
+        default=None,
+        help="Context history policy (default: observation_window when provider URL is set, else identity)",
+    )
+    parser.add_argument("--context-horizon", type=int, default=None, help="Observation window image horizon (default: 3)")
     parser.add_argument(
         "--tool-return-mode",
         choices=("immediate", "background"),

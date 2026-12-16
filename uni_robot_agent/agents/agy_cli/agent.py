@@ -85,7 +85,8 @@ def _format_initial_images(images, directory: Path) -> list[str]:
     img_dir.mkdir(parents=True, exist_ok=True)
     paths: list[str] = []
     for idx, image in enumerate(images):
-        ext = ".png" if "png" in (image.mime_type or "png") else ".img"
+        mime_raw = (image.mime_type or "image/png").lower()
+        ext = ".jpg" if "jpeg" in mime_raw or "jpg" in mime_raw else ".webp" if "webp" in mime_raw else ".png" if "png" in mime_raw else ".img"
         safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in (image.name or f"image_{idx}"))
         out = img_dir / f"{idx:02d}_{safe_name}{ext}"
         out.write_bytes(image.data)
@@ -99,7 +100,7 @@ def _build_combined_prompt(prompt, mcp_server_name: str, tool_names: list[str], 
         f"You are operating a robot episode through the MCP server `{mcp_server_name}`.\n"
         f"Available robot MCP tools on `{mcp_server_name}`: {tools_csv}.\n"
         "Operate the robot exclusively through these MCP tools; do not edit repository source code "
-        "or bypass the environment service. You may use `read_file` to inspect saved camera PNG "
+        "or bypass the environment service. You may use `read_file` to inspect saved camera "
         "images and calibration artifacts returned by the robot tools."
     )
     sections = [

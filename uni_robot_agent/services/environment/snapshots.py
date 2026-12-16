@@ -7,6 +7,7 @@ import io
 import math
 import threading
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 from types import MappingProxyType
@@ -15,6 +16,22 @@ import numpy as np
 from PIL import Image
 
 from uni_robot_agent.artifacts.store import ArtifactStore
+
+
+def _encode_rgb(
+    rgb: np.ndarray,
+    *,
+    media_type: str = "image/jpeg",
+    jpeg_quality: int = 85,
+) -> tuple[bytes, str]:
+    """Encode a uint8 RGB array to JPEG (subsampling=0) or PNG bytes."""
+    stream = io.BytesIO()
+    img = Image.fromarray(rgb)
+    if media_type == "image/jpeg":
+        img.save(stream, format="JPEG", quality=int(jpeg_quality), subsampling=0)
+        return stream.getvalue(), "image/jpeg"
+    img.save(stream, format="PNG")
+    return stream.getvalue(), "image/png"
 
 
 @dataclass(frozen=True)
@@ -89,8 +106,18 @@ class CapturedObservation:
 class SnapshotStore:
     """Publish immutable snapshots without holding an environment execution lock."""
 
-    def __init__(self, artifacts: ArtifactStore):
+    def __init__(
+        self,
+        artifacts: ArtifactStore,
+        *,
+        image_media_type: str = "image/jpeg",
+        jpeg_quality: int = 85,
+    ):
         self.artifacts = artifacts
+        if image_media_type not in {"image/jpeg", "image/png"}:
+            raise ValueError(f"Unsupported snapshot image_media_type: {image_media_type!r}")
+        self.image_media_type = image_media_type
+        self.jpeg_quality = int(jpeg_quality)
         self._lock = threading.RLock()
         self._latest: str | None = None
         self._records: list[str] = []
@@ -99,11 +126,27 @@ class SnapshotStore:
         observation = observation.freeze()
         cameras = {}
         # Encoding and persistence run after copying; native buffers are no longer accessed.
-        for name, frame in observation.cameras.items():
-            stream = io.BytesIO()
-            Image.fromarray(frame.rgb).save(stream, format="PNG")
+        items = list(observation.cameras.items())
+        if len(items) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(items)), thread_name_prefix="snap-enc") as pool:
+                encoded_bytes = list(
+                    pool.map(
+                        lambda item: _encode_rgb(
+                            item[1].rgb,
+                            media_type=self.image_media_type,
+                            jpeg_quality=self.jpeg_quality,
+                        ),
+                        items,
+                    )
+                )
+        else:
+            encoded_bytes = [
+                _encode_rgb(frame.rgb, media_type=self.image_media_type, jpeg_quality=self.jpeg_quality)
+                for _, frame in items
+            ]
+        for (name, frame), (rgb_data, mime) in zip(items, encoded_bytes):
             cameras[name] = {
-                "rgb": self.artifacts.put_bytes(stream.getvalue(), "image/png"),
+                "rgb": self.artifacts.put_bytes(rgb_data, mime),
                 "image_size": list(frame.rgb.shape[:2]),
                 "depth_m": None if frame.depth_m is None else self.artifacts.put_array(frame.depth_m),
                 "intrinsic_K": None if frame.intrinsic_K is None else frame.intrinsic_K.tolist(),
@@ -133,12 +176,15 @@ class SnapshotStore:
                     if previous is not None and (sample.simulation_time_s <= previous.simulation_time_s
                                                  or sample.state_version < previous.state_version):
                         raise ValueError("History must follow simulation time and state ordering")
-                    stream = io.BytesIO()
-                    Image.fromarray(sample.frame.rgb).save(stream, format="PNG")
+                    rgb_data, mime = _encode_rgb(
+                        sample.frame.rgb,
+                        media_type=self.image_media_type,
+                        jpeg_quality=self.jpeg_quality,
+                    )
                     entries.append({"frame_id": sample.frame_id, "captured_at": sample.captured_at,
                                     "simulation_time_s": sample.simulation_time_s,
                                     "state_version": sample.state_version,
-                                    "rgb": self.artifacts.put_bytes(stream.getvalue(), "image/png")})
+                                    "rgb": self.artifacts.put_bytes(rgb_data, mime)})
                     seen.add(sample.frame_id)
                     previous = sample
                 history[name] = entries

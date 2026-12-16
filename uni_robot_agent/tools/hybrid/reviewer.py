@@ -44,10 +44,12 @@ class ChunkReviewer:
         if not self.base_url or not self.api_key:
             raise ValueError("Reviewer endpoint and credential are required")
         content = [{"type": "input_text", "text": json.dumps(context, ensure_ascii=False, allow_nan=False)}]
+        mime_map = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".png": "image/png"}
         for name, path in images.items():
+            mime = mime_map.get(Path(path).suffix.lower(), "image/png")
             encoded = base64.b64encode(Path(path).read_bytes()).decode("ascii")
             content.extend([{"type": "input_text", "text": "Observation: " + name},
-                            {"type": "input_image", "image_url": "data:image/png;base64," + encoded}])
+                            {"type": "input_image", "image_url": f"data:{mime};base64,{encoded}"}])
         request = {"model": self.model, "reasoning": {"effort": "medium"},
             "tools": [{"type": "function", "name": "submit_review",
                        "description": "Submit exactly one review decision for the current proposal.", "strict": False,

@@ -76,14 +76,18 @@ def tool_specs(arms, *, opening_models=None, profiles=MOTION_PROFILES, normalize
         f"{name}: {limits.max_step_m:g}m increments/{limits.position_tolerance_m:g}m position/{limits.orientation_tolerance_rad:g}rad orientation tolerance"
         for name, limits in profiles.items()
     )
+    move_targets_schema = targets({"pose": POSE6, opening_key: opening}, ("pose",))
     specs = [
         ToolSpec("move",
             "Move coordinated arms to absolute world grasp-site poses [x,y,z,roll,pitch,yaw], in metres and fixed-axis XYZ radians (R=Rz(yaw)@Ry(pitch)@Rx(roll)). All six values are required; both position and orientation are checked against the original goal and its tolerances. Copy the measured orientation to translate without reorienting, or the measured position to rotate in place. Omitted gripper preserves the previous command; a supplied opening applies during motion, not after arrival. "
+            "Supply either `targets` (single stage) OR `waypoints` (1..6 sequential target stages executed in order in one call, stopping immediately if any stage does not finish cleanly; mutually exclusive with `targets`). "
             f"Profiles: {profiles}. Profiles add no offset. Tolerances define final arrival around the original goal. {waypoint_recovery}Position and orientation interpolate together; one goal does not express 'move then rotate'. Use separate calls and inspect completed feedback before dependent actions. {rotation_budget}These are target bounds, not collision guarantees. Unlisted arms hold; target list order is not a sequence. Inspect feedback.pose_reached, targets_reached, per-arm opening_reached, steps_executed and stop_reason. {tracking}{after_arrival} opening_stalled/opening_unavailable are not target completion or contact evidence. Omitted opening retains the complete drive intent without requiring a held object to close to zero. Pose arrival is not object contact. Returns state, feedback, snapshot_id and final RGB images from the first scene camera and participating arms' wrists when available." + path,
             schema({"profile": {"type": "string", "enum": list(MOTION_PROFILES), "default": "standard"},
-                    "targets": targets({"pose": POSE6, opening_key: opening}, ("pose",)),
+                    "targets": move_targets_schema,
+                    "waypoints": {"type": "array", "minItems": 1, "maxItems": 6, "items": move_targets_schema,
+                                  "description": "Ordered sequence of 1-6 target lists to execute sequentially in one call (e.g. pre-grasp then descend). Mutually exclusive with targets."},
                     "max_steps": budget, "position_tolerance_m": position_tolerance,
-                    "orientation_tolerance_rad": orientation_tolerance}, ("targets",))),
+                    "orientation_tolerance_rad": orientation_tolerance}, ())),
         *[ToolSpec(name,
             f"{verb} selected grippers while {holding}. Reports executed control steps and measured opening; object attachment or release must be verified from observations. Returns snapshot_id and final RGB images from the first scene camera and participating arms' wrists when available; inspect the object effect. Shared control-step budget 1..12; unlisted arms hold.",
             schema({"targets": targets({"opening_m": opening} if opening_models and name == "release" else {}), "steps": {"type": "integer", "minimum": 1, "maximum": 12, "default": 6}}, ("targets",)))
@@ -263,14 +267,34 @@ class GripperTools(ToolProvider):
             converted.append(row)
         return converted, feedback
 
-    def move(self, targets, profile="standard", max_steps=24,
+    def move(self, targets=None, waypoints=None, profile="standard", max_steps=24,
                 position_tolerance_m=None, orientation_tolerance_rad=None):
-        targets, opening_feedback = self._metric_targets(targets)
-        request = MoveRequest(profile=profile, targets=targets, max_steps=max_steps,
-                              position_tolerance_m=position_tolerance_m,
-                              orientation_tolerance_rad=orientation_tolerance_rad)
+        has_targets = targets is not None
+        has_waypoints = waypoints is not None
+        if has_targets == has_waypoints:
+            raise RequestRejected("Specify either targets or waypoints, not both")
+        if has_targets:
+            converted_targets, opening_feedback = self._metric_targets(targets)
+            request = MoveRequest(profile=profile, targets=converted_targets, max_steps=max_steps,
+                                  position_tolerance_m=position_tolerance_m,
+                                  orientation_tolerance_rad=orientation_tolerance_rad)
+            assert request.targets is not None
+            arms = [target.arm for target in request.targets]
+        else:
+            assert waypoints is not None
+            converted_stages = []
+            opening_feedback = {}
+            for stage in waypoints:
+                stage_targets, stage_opening = self._metric_targets(stage)
+                converted_stages.append(stage_targets)
+                opening_feedback.update(stage_opening)
+            request = MoveRequest(profile=profile, waypoints=converted_stages, max_steps=max_steps,
+                                  position_tolerance_m=position_tolerance_m,
+                                  orientation_tolerance_rad=orientation_tolerance_rad)
+            assert request.waypoints is not None
+            arms = list(dict.fromkeys(target.arm for stage in request.waypoints for target in stage))
         return self._run_motion_program(request, "move",
-                                        cameras=self._action_cameras([target.arm for target in request.targets]),
+                                        cameras=self._action_cameras(arms),
                                         opening_feedback=opening_feedback)
 
     def _action_cameras(self, arms):
