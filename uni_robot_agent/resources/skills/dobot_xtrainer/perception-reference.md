@@ -35,3 +35,11 @@ From the station hand-eye calibration at `XTRAINER_RESET_POSE`:
 - Pair `top` with the nearer wrist camera on distinct, high-contrast features (e.g., object corners, rim edges, or center marks) visible in both views of the same snapshot.
 - If `geometry.valid=false` (e.g., `reprojection_errors_px > 3.0`), inspect the returned `triangulate_*` overlay markers to see which view is slightly off, refine the pixel correspondence—or move the wrist camera closer for a cleaner angle/baseline—and retry. Do not immediately give up after one mismatch.
 - Never call `finish(status="success")` unless the task physically succeeded and was verified in current observations; use `status="failure"` or `status="give_up"` if the task cannot be completed.
+
+## Fingertip tactile sensing (when role="tactile" is present)
+
+- `left_tactile` / `right_tactile` are uncalibrated fingertip GelSight Mini elastomer RGB views (`has_calibration=false`, `has_depth=false`). Never pass them to `locate(method="triangulate")` or `locate(method="pixels")`.
+- Use both the tactile RGB image and `state.arms.<arm>.metadata.tactile`:
+  - `contact_detected` (`bool`) and `contact_area_ratio` confirm physical contact after `grasp` or clear separation after `release`.
+  - `contact_centroid_uv` (`[u, v]` in `[0, 1]`, `None` when not contacting) shows whether contact sits centered near `[0.5, 0.5]` or is grazing a pad edge.
+  - During transport/lift, a sharp rise in `slip_delta` paired with falling `contact_area_ratio` indicates slip or loss of grip—stop and re-grasp rather than lifting blindly.

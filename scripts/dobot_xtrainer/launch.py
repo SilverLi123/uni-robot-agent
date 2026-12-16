@@ -162,6 +162,8 @@ class LaunchConfig:
     max_step_pos_m: float | None = None
     max_step_rot_rad: float | None = None
     pace: bool | None = None
+    gelsight_left: str | None = None
+    gelsight_right: str | None = None
 
 
 def mask_secret(value: str | None) -> str:
@@ -318,6 +320,8 @@ def build_server_cmd(
     max_step_pos_m: float | None = None,
     max_step_rot_rad: float | None = None,
     pace: bool | None = None,
+    gelsight_left: str | None = None,
+    gelsight_right: str | None = None,
 ) -> list[str]:
     """Build the `environment.server` argv list for local or remote execution."""
     cmd = [python_bin, "-m", SERVER_MODULE, "--mode", "direct"]
@@ -379,6 +383,11 @@ def build_server_cmd(
         _set_flag_value(flags, "--max-step-pos-m", str(max_step_pos_m))
     if max_step_rot_rad is not None:
         _set_flag_value(flags, "--max-step-rot-rad", str(max_step_rot_rad))
+    if env != "sim":
+        if gelsight_left:
+            _set_flag_value(flags, "--gelsight-left", gelsight_left)
+        if gelsight_right:
+            _set_flag_value(flags, "--gelsight-right", gelsight_right)
 
     cmd.extend(flags)
     if robot_id:
@@ -897,6 +906,8 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
     max_joint_delta = _pick_float("MAX_JOINT_DELTA", args.max_joint_delta)
     max_step_pos_m = _pick_float("MAX_STEP_POS_M", args.max_step_pos_m)
     max_step_rot_rad = _pick_float("MAX_STEP_ROT_RAD", args.max_step_rot_rad)
+    gelsight_left = _pick("GELSIGHT_LEFT", args.gelsight_left)
+    gelsight_right = _pick("GELSIGHT_RIGHT", args.gelsight_right)
 
     default_task = default_task_for(env, safety, preset=preset)
     task = _clean_setting(args.task)
@@ -938,6 +949,8 @@ def _assemble_config(args: argparse.Namespace, *, interactive: bool) -> LaunchCo
         max_step_pos_m=max_step_pos_m,
         max_step_rot_rad=max_step_rot_rad,
         pace=args.pace,
+        gelsight_left=gelsight_left,
+        gelsight_right=gelsight_right,
     )
 
 
@@ -957,6 +970,13 @@ def _print_plan(
     if effective_motion:
         extras.append(f"motion={effective_motion}")
     print(f"  safety:    {cfg.safety}" + (f" ({', '.join(extras)})" if extras else ""))
+    if cfg.gelsight_left or cfg.gelsight_right:
+        tactile_parts = []
+        if cfg.gelsight_left:
+            tactile_parts.append(f"left={cfg.gelsight_left}")
+        if cfg.gelsight_right:
+            tactile_parts.append(f"right={cfg.gelsight_right}")
+        print(f"  tactile:   {', '.join(tactile_parts)}")
     print(f"  profile:   {cfg.profile_name or '<shell env>'}")
     print(f"  backend:   {cfg.backend} | model={cfg.model} | effort={cfg.effort or '<default>'} | timeout={'unlimited' if cfg.timeout_s <= 0 else f'{cfg.timeout_s}s'}")
     if cfg.backend != "agy_cli":
@@ -1028,6 +1048,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Force 1:1 real-time 33Hz pacing on/off in server.py (off by default for fast headless sim/fake)",
     )
+    parser.add_argument("--gelsight-left", default=None, help="Enable left GelSight Mini tactile camera ('auto', serial, or /dev/videoN)")
+    parser.add_argument("--gelsight-right", default=None, help="Enable right GelSight Mini tactile camera ('auto', serial, or /dev/videoN)")
     parser.add_argument("--attach-existing", action="store_true", help="Attach to an already running server.py")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved commands and exit without running")
     parser.add_argument("--validate", action="store_true", help="Run `uni-robot-agent --validate-config` offline")
@@ -1101,6 +1123,8 @@ def main(argv: list[str] | None = None) -> int:
             max_step_pos_m=cfg.max_step_pos_m,
             max_step_rot_rad=cfg.max_step_rot_rad,
             pace=cfg.pace,
+            gelsight_left=cfg.gelsight_left,
+            gelsight_right=cfg.gelsight_right,
         )
         remote_shell = f"cd {shlex.quote(cfg.remote_repo_dir)} && {shlex.join(remote_server_cmd)}"
         remote_ssh_cmd = ["ssh", "-tt", "-o", "ServerAliveInterval=15", cfg.ssh_host, remote_shell]
@@ -1122,6 +1146,8 @@ def main(argv: list[str] | None = None) -> int:
             max_step_pos_m=cfg.max_step_pos_m,
             max_step_rot_rad=cfg.max_step_rot_rad,
             pace=cfg.pace,
+            gelsight_left=cfg.gelsight_left,
+            gelsight_right=cfg.gelsight_right,
         )
         server_preview = shlex.join(local_server_cmd)
         remote_ssh_cmd = None

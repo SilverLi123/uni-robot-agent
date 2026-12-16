@@ -81,6 +81,16 @@ def build(context: PromptContext) -> Prompt:
             locate_guidance = (
                 "Use visual observations across 'top' and wrist views to align the gripper iteratively."
             )
+        tactile_cameras = [cam.name for cam in env.cameras if cam.role == "tactile"]
+        if tactile_cameras:
+            tactile_csv = ", ".join(repr(c) for c in tactile_cameras)
+            camera_summary = (
+                f"{camera_summary} Additional fingertip GelSight Mini tactile RGB camera(s) "
+                f"({tactile_csv}, uncalibrated, no depth) show elastomer surface indentation; never pass tactile cameras to locate(). "
+                "After grasp/release/move on a tactile arm, verify grip using both the tactile image and "
+                "state.arms.<arm>.metadata.tactile (contact_detected, contact_area_ratio, contact_centroid_uv, slip_delta) "
+                "before lifting or declaring grasp success."
+            )
         rules = SIM_SYSTEM_RULES.format(
             env_header=env_header,
             tcp_offset_m=tcp_offset_m,
