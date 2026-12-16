@@ -1,9 +1,12 @@
 """Hardware and synthetic drivers for Dobot X-Trainer arms, Feetech grippers, and RealSense cameras."""
 from __future__ import annotations
 
+import glob
 import math
+import os
 import re
 import socket
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -48,7 +51,12 @@ _SMS_READ = 2
 _SMS_WRITE = 3
 _SMS_MODEL_ADDRESS = 3
 _SMS_ACCEL_ADDRESS = 41
+_SMS_TORQUE_LIMIT_ADDRESS = 48
 _SMS_POS_ADDRESS = 56
+
+DEFAULT_GELSIGHT_GRIPPER_MIN_POS = 1800
+DEFAULT_GELSIGHT_GRIPPER_TORQUE_LIMIT = 300
+GELSIGHT_NAME_FRAGMENT = "GelSight Mini"
 
 
 class DobotProtocolError(RuntimeError):
@@ -308,6 +316,13 @@ class SmsStsGripperBus:
         )
         self._request(_SMS_WRITE, payload)
 
+    def write_torque_limit(self, limit: int) -> None:
+        val = int(limit)
+        if not 0 <= val <= 1000:
+            raise ValueError("torque_limit must be in [0, 1000]")
+        payload = bytes([_SMS_TORQUE_LIMIT_ADDRESS, val & 0xFF, (val >> 8) & 0xFF])
+        self._request(_SMS_WRITE, payload)
+
     def read_bytes(self, address: int, length: int) -> bytes:
         return self._request(_SMS_READ, bytes([address, length]), response_length=length)
 
@@ -360,6 +375,7 @@ class FeetechGripperConfig:
     max_position: int = 3052
     baudrate: int = 1_000_000
     timeout_s: float = 0.1
+    torque_limit: int | None = None
 
 
 class FeetechGripper:
@@ -382,6 +398,12 @@ class FeetechGripper:
             timeout_s=self.config.timeout_s,
         )
         bus.connect()
+        try:
+            if self.config.torque_limit is not None:
+                bus.write_torque_limit(self.config.torque_limit)
+        except BaseException:
+            bus.close()
+            raise
         self._bus = bus
 
     def close(self) -> None:
@@ -727,6 +749,259 @@ def build_realsense_cameras(
     }
 
 
+@dataclass(frozen=True)
+class GelSightDevice:
+    """Discovered Linux V4L2 GelSight Mini tactile camera."""
+
+    path: str
+    name: str
+
+    @property
+    def serial(self) -> str:
+        words = self.name.split(":")[0].split()
+        return words[-1] if words else self.path
+
+
+def _read_sysfs_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def list_gelsight_devices(sysfs_root: str = "/sys/class/video4linux") -> list[GelSightDevice]:
+    """List connected GelSight Mini primary V4L2 video nodes (skipping metadata nodes)."""
+    devices: list[GelSightDevice] = []
+    entries = glob.glob(os.path.join(sysfs_root, "video*"))
+    entries.sort(key=lambda p: int("".join(ch for ch in os.path.basename(p) if ch.isdigit()) or 0))
+    for entry in entries:
+        name = _read_sysfs_text(os.path.join(entry, "name"))
+        if GELSIGHT_NAME_FRAGMENT.lower() not in name.lower():
+            continue
+        if _read_sysfs_text(os.path.join(entry, "index")) not in ("", "0"):
+            continue
+        devices.append(GelSightDevice(path="/dev/" + os.path.basename(entry), name=name))
+    return devices
+
+
+def resolve_gelsight_device(
+    device: str,
+    *,
+    sysfs_root: str = "/sys/class/video4linux",
+) -> int | str:
+    """Resolve 'auto', V4L2 index, '/dev/...' path, or serial/name fragment to a VideoCapture source."""
+    spec = device.strip()
+    if not spec:
+        raise ValueError("GelSight device specification must not be empty")
+    if spec.lower() == "auto":
+        discovered = list_gelsight_devices(sysfs_root=sysfs_root)
+        if not discovered:
+            raise RuntimeError("No GelSight Mini camera found under /sys/class/video4linux")
+        return discovered[0].path
+    if spec.isdigit():
+        return int(spec)
+    if spec.startswith("/dev/"):
+        return os.path.realpath(spec)
+    discovered = list_gelsight_devices(sysfs_root=sysfs_root)
+    for dev in discovered:
+        if spec.lower() in dev.name.lower():
+            return dev.path
+    visible = ", ".join(d.name for d in discovered) if discovered else "none"
+    raise RuntimeError(f"GelSight device {spec!r} not found (visible: {visible})")
+
+
+def crop_resize_gelsight(
+    rgb: np.ndarray,
+    *,
+    border: float = 1.0 / 7.0,
+    width: int = 320,
+    height: int = 240,
+) -> np.ndarray:
+    """Trim dark GelSight border and resize to normalized (height, width, 3) uint8 RGB."""
+    arr = np.asarray(rgb, dtype=np.uint8)
+    h, w = arr.shape[:2]
+    bh, bw = int(h * float(border)), int(w * float(border))
+    if bh > 0 or bw > 0:
+        arr = arr[bh : h - bh, bw : w - bw]
+    if arr.shape[1] != width or arr.shape[0] != height:
+        arr = np.asarray(
+            Image.fromarray(arr).resize((int(width), int(height)), Image.Resampling.BILINEAR),
+            dtype=np.uint8,
+        )
+    return np.ascontiguousarray(arr, dtype=np.uint8)
+
+
+@dataclass(frozen=True)
+class GelSightCameraConfig:
+    name: str = "left_tactile"
+    device: str = "auto"
+    width: int = 320
+    height: int = 240
+    border: float = 1.0 / 7.0
+    decode_scale: int = 4
+    warmup_frames: int = 10
+    read_timeout_s: float = 5.0
+
+
+class GelSightMiniCamera:
+    """USB UVC GelSight Mini driver matching X-Trainer-Data-tui MJPG scaled decoding."""
+
+    def __init__(
+        self,
+        config: GelSightCameraConfig,
+        *,
+        cv2_module: Any | None = None,
+        sysfs_root: str = "/sys/class/video4linux",
+    ) -> None:
+        if config.decode_scale not in (1, 2, 4, 8):
+            raise ValueError("decode_scale must be one of (1, 2, 4, 8)")
+        if not 0.0 <= float(config.border) < 0.45:
+            raise ValueError("border must satisfy 0.0 <= border < 0.45")
+        self.config = config
+        self._cv2_module = cv2_module
+        self._sysfs_root = sysfs_root
+        self._cv2: Any | None = None
+        self._cap: Any | None = None
+        self._decode_flag: int = 1
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._cond = threading.Condition()
+        self._latest_rgb: np.ndarray | None = None
+        self._seq: int = 0
+        self._reader_error: BaseException | None = None
+
+    def _import_cv2(self) -> Any:
+        if self._cv2_module is not None:
+            return self._cv2_module
+        try:
+            import cv2  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise ImportError(
+                "opencv-python-headless (cv2) is required for GelSight Mini tactile cameras"
+            ) from exc
+        return cv2
+
+    def _decode_bgr(self, cv2_mod: Any, frame: np.ndarray) -> np.ndarray:
+        arr = np.asarray(frame)
+        if arr.ndim == 3 and arr.shape[2] == 3:
+            return arr
+        bgr = cv2_mod.imdecode(arr.reshape(-1), self._decode_flag)
+        if bgr is None:
+            raise RuntimeError(f"GelSight {self.config.name}({self.config.device}) JPEG decode failed")
+        return bgr
+
+    def _read_processed_rgb(self, cv2_mod: Any, cap: Any) -> np.ndarray:
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            raise RuntimeError(f"GelSight {self.config.name}({self.config.device}) frame read failed")
+        bgr = self._decode_bgr(cv2_mod, frame)
+        rgb = bgr[:, :, ::-1]
+        return crop_resize_gelsight(
+            rgb,
+            border=self.config.border,
+            width=self.config.width,
+            height=self.config.height,
+        )
+
+    def connect(self) -> None:
+        if self._cap is not None:
+            return
+        cv2_mod = self._import_cv2()
+        reduced_flags = {
+            1: cv2_mod.IMREAD_COLOR,
+            2: cv2_mod.IMREAD_REDUCED_COLOR_2,
+            4: cv2_mod.IMREAD_REDUCED_COLOR_4,
+            8: cv2_mod.IMREAD_REDUCED_COLOR_8,
+        }
+        self._decode_flag = reduced_flags[self.config.decode_scale]
+        src = resolve_gelsight_device(self.config.device, sysfs_root=self._sysfs_root)
+        api = cv2_mod.CAP_V4L2 if sys.platform.startswith("linux") else cv2_mod.CAP_ANY
+        cap = cv2_mod.VideoCapture(src, api)
+        if not cap.isOpened():
+            cap.release()
+            raise RuntimeError(f"Failed to open GelSight {self.config.name} at {src!r}")
+        try:
+            cap.set(cv2_mod.CAP_PROP_BUFFERSIZE, 1)
+            cap.set(cv2_mod.CAP_PROP_FOURCC, cv2_mod.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2_mod.CAP_PROP_CONVERT_RGB, 0)
+            for _ in range(max(0, int(self.config.warmup_frames))):
+                self._read_processed_rgb(cv2_mod, cap)
+        except BaseException:
+            try:
+                cap.release()
+            except Exception:
+                pass
+            raise
+        self._cv2 = cv2_mod
+        self._cap = cap
+        self._stop_event.clear()
+        with self._cond:
+            self._latest_rgb = None
+            self._seq = 0
+            self._reader_error = None
+        self._thread = threading.Thread(
+            target=self._reader_loop,
+            name=f"gelsight-{self.config.name}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _reader_loop(self) -> None:
+        cap = self._cap
+        cv2_mod = self._cv2
+        while not self._stop_event.is_set() and cap is not None and cv2_mod is not None:
+            try:
+                rgb = self._read_processed_rgb(cv2_mod, cap)
+                if self._stop_event.is_set():
+                    break
+                with self._cond:
+                    self._latest_rgb = rgb
+                    self._seq += 1
+                    self._reader_error = None
+                    self._cond.notify_all()
+            except Exception as exc:
+                if self._stop_event.is_set():
+                    break
+                with self._cond:
+                    self._reader_error = exc
+                    self._cond.notify_all()
+                time.sleep(0.05)
+
+    def read_rgb(self) -> np.ndarray:
+        deadline = time.monotonic() + max(0.2, float(self.config.read_timeout_s))
+        with self._cond:
+            if self._stop_event.is_set() or self._cap is None:
+                raise ConnectionError(f"GelSight {self.config.name}({self.config.device}) is not connected")
+            while self._latest_rgb is None:
+                if self._stop_event.is_set() or self._cap is None:
+                    raise RuntimeError(f"GelSight {self.config.name}({self.config.device}) disconnected during read")
+                if self._reader_error is not None:
+                    raise RuntimeError(
+                        f"GelSight {self.config.name}({self.config.device}) read failed: {self._reader_error}"
+                    ) from self._reader_error
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise TimeoutError(f"Timed out waiting for GelSight {self.config.name}({self.config.device}) frame")
+                self._cond.wait(timeout=remaining)
+            return self._latest_rgb.copy()
+
+    def close(self) -> None:
+        self._stop_event.set()
+        with self._cond:
+            self._cond.notify_all()
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=2.0)
+        cap, self._cap = self._cap, None
+        self._cv2 = None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+
 # ---------------------------------------------------------------------------
 # In-memory synthetic devices for --fake-hardware CLI runs and offline testing
 # ---------------------------------------------------------------------------
@@ -839,3 +1114,52 @@ class SyntheticXTrainerCamera:
             fill=(230, 235, 240),
         )
         return np.asarray(image, dtype=np.uint8)
+
+
+class SyntheticGelSightCamera:
+    """Synthetic tactile GelSight Mini camera for --fake-hardware and offline tests."""
+
+    def __init__(
+        self,
+        name: str,
+        state_provider: Callable[[], dict[str, Any]],
+        *,
+        arm: str = "left",
+        width: int = 320,
+        height: int = 240,
+    ) -> None:
+        self.name = name
+        self._state_provider = state_provider
+        self.arm = arm
+        self.width = int(width)
+        self.height = int(height)
+        self.connected = False
+
+    def connect(self) -> None:
+        self.connected = True
+
+    def close(self) -> None:
+        self.connected = False
+
+    def read_rgb(self) -> np.ndarray:
+        state = self._state_provider()
+        opening = float(state.get(f"{self.arm}_gripper", 1.0))
+        in_contact = opening < 0.55
+
+        # Soft neutral elastomer surface with subtle gradient + black tracking markers.
+        image = Image.new("RGB", (self.width, self.height), color=(122, 126, 134))
+        draw = ImageDraw.Draw(image)
+        shift_x = int(round((0.55 - opening) * 10.0)) if in_contact else 0
+        for gy in range(28, self.height - 20, 32):
+            for gx in range(28, self.width - 20, 32):
+                mx = gx + (shift_x if abs(gx - self.width // 2) < 60 else 0)
+                draw.ellipse([mx - 2, gy - 2, mx + 2, gy + 2], fill=(42, 44, 48))
+
+        if in_contact:
+            cx, cy = self.width // 2 + 6, self.height // 2
+            rx = int(34 + (0.55 - opening) * 28.0)
+            ry = int(28 + (0.55 - opening) * 22.0)
+            # Highlighted ridge + darker inner imprint simulating GelSight directional illumination.
+            draw.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=(168, 128, 92), outline=(225, 190, 120), width=3)
+            draw.ellipse([cx - rx // 2, cy - ry // 2, cx + rx // 2, cy + ry // 2], fill=(88, 118, 165))
+        return np.ascontiguousarray(np.asarray(image, dtype=np.uint8), dtype=np.uint8)
