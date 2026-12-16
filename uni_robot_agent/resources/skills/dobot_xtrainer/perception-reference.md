@@ -43,3 +43,8 @@ From the station hand-eye calibration at `XTRAINER_RESET_POSE`:
   - `contact_detected` (`bool`) and `contact_area_ratio` confirm physical contact after `grasp` or clear separation after `release`.
   - `contact_centroid_uv` (`[u, v]` in `[0, 1]`, `None` when not contacting) shows whether contact sits centered near `[0.5, 0.5]` or is grazing a pad edge.
   - During transport/lift, a sharp rise in `slip_delta` paired with falling `contact_area_ratio` indicates slip or loss of grip—stop and re-grasp rather than lifting blindly.
+  - `motion` estimates how the elastomer surface moved between the last two tactile frames (`method` is `markers` when dark marker dots are tracked, otherwise `optical_flow`):
+    - `frame_disp_xy_px` / `frame_disp_mm`: mean gel translation per frame (mm uses the GelSight Mini 320x240 scale, ~0.0634 mm/px).
+    - `frame_rotation_rad` / `total_rotation_rad`: rigid rotation of the tracked gel points (rad); `frame_divergence` is the area change ratio of the pattern (positive = spreading, negative = compressing).
+    - `moved_fraction`: fraction of tracked markers / flow points moving at least ~1 px / 0.4 px in the last frame. A near-zero `moved_fraction` with high `slip_delta` or continued wrist rotation means the tactile surface is not moving with the fingers (stalled or lost contact); a sudden drop in `total_rotation_rad` change while the wrist keeps turning is the tactile signature of a stopped/jammed turn.
+    - `motion` is absent when tracking is lost or no textured region exists; fall back to the image and the contact fields in that case.

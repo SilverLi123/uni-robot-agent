@@ -39,6 +39,7 @@ from uni_robot_agent.services.environment.snapshots import CameraFrame, Captured
 
 from .calibration import XTrainerCalibrationManifest, default_cad_calibration_manifest
 from .hardware import DEFAULT_CONTROL_HZ, XTRAINER_RESET_POSE
+from .tactile_motion import TactileMotionEstimator
 
 _LOGGER = logging.getLogger(__name__)
 ARMS: tuple[str, str] = ("left", "right")
@@ -193,6 +194,8 @@ class _TactileContactTracker:
         *,
         pixel_threshold: float = 18.0,
         area_threshold: float = 0.015,
+        enable_motion: bool = True,
+        motion_estimator: TactileMotionEstimator | None = None,
     ) -> None:
         self.camera_name = camera_name
         self.pixel_threshold = float(pixel_threshold)
@@ -200,6 +203,10 @@ class _TactileContactTracker:
         self._baseline: np.ndarray | None = None
         self._prev: np.ndarray | None = None
         self._latest: dict[str, Any] | None = None
+        if motion_estimator is not None:
+            self._motion: TactileMotionEstimator | None = motion_estimator
+        else:
+            self._motion = TactileMotionEstimator() if enable_motion else None
 
     @property
     def has_baseline(self) -> bool:
@@ -213,6 +220,11 @@ class _TactileContactTracker:
         arr = np.asarray(rgb, dtype=np.float32)
         self._baseline = arr.copy()
         self._prev = arr.copy()
+        if self._motion is not None:
+            try:
+                self._motion.calibrate(rgb)
+            except Exception:
+                pass
 
     def update(self, rgb: np.ndarray) -> dict[str, Any]:
         cur = np.asarray(rgb, dtype=np.float32)
@@ -248,6 +260,13 @@ class _TactileContactTracker:
             "contact_centroid_uv": centroid_uv,
             "slip_delta": round(slip_delta, 4),
         }
+        if self._motion is not None:
+            try:
+                motion = self._motion.update(rgb)
+            except Exception:
+                motion = None
+            if motion is not None:
+                summary["motion"] = motion
         self._latest = summary
         return dict(summary)
 

@@ -88,7 +88,8 @@ def build(context: PromptContext) -> Prompt:
                 f"{camera_summary} Additional fingertip GelSight Mini tactile RGB camera(s) "
                 f"({tactile_csv}, uncalibrated, no depth) show elastomer surface indentation; never pass tactile cameras to locate(). "
                 "After grasp/release/move on a tactile arm, verify grip using both the tactile image and "
-                "state.arms.<arm>.metadata.tactile (contact_detected, contact_area_ratio, contact_centroid_uv, slip_delta) "
+                "state.arms.<arm>.metadata.tactile (contact_detected, contact_area_ratio, contact_centroid_uv, slip_delta, "
+                "motion: method, frame/total_disp_xy_px, frame/total_disp_mm, frame/total_rotation_rad, frame_divergence, moved_fraction) "
                 "before lifting or declaring grasp success."
             )
         rules = SIM_SYSTEM_RULES.format(
