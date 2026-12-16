@@ -44,6 +44,8 @@ _LOGGER = logging.getLogger(__name__)
 ARMS: tuple[str, str] = ("left", "right")
 JOINTS_PER_ARM: tuple[str, ...] = tuple(f"j{i}" for i in range(1, 7))
 CAMERA_NAMES: tuple[str, ...] = ("top", "left_wrist", "right_wrist")
+TACTILE_CAMERA_NAMES: tuple[str, ...] = ("left_tactile", "right_tactile")
+_TACTILE_CAMERA_ARM: dict[str, str] = {"left_tactile": "left", "right_tactile": "right"}
 MOTION_EXECUTIONS: tuple[str, ...] = ("stepwise", "wholepath")
 _UNLIMITED_PROTOCOL_STEPS = 1_000_000
 NOVA2_JOINT_LIMITS: tuple[tuple[float, float], ...] = (
@@ -182,6 +184,74 @@ def _scurve_alphas(substeps: int, *, max_accel_ticks: int = 6) -> list[float]:
     return alphas
 
 
+class _TactileContactTracker:
+    """Lightweight baseline-diff contact and slip summary for GelSight Mini RGB frames."""
+
+    def __init__(
+        self,
+        camera_name: str,
+        *,
+        pixel_threshold: float = 18.0,
+        area_threshold: float = 0.015,
+    ) -> None:
+        self.camera_name = camera_name
+        self.pixel_threshold = float(pixel_threshold)
+        self.area_threshold = float(area_threshold)
+        self._baseline: np.ndarray | None = None
+        self._prev: np.ndarray | None = None
+        self._latest: dict[str, Any] | None = None
+
+    @property
+    def has_baseline(self) -> bool:
+        return self._baseline is not None
+
+    @property
+    def latest(self) -> dict[str, Any] | None:
+        return dict(self._latest) if self._latest is not None else None
+
+    def calibrate_baseline(self, rgb: np.ndarray) -> None:
+        arr = np.asarray(rgb, dtype=np.float32)
+        self._baseline = arr.copy()
+        self._prev = arr.copy()
+
+    def update(self, rgb: np.ndarray) -> dict[str, Any]:
+        cur = np.asarray(rgb, dtype=np.float32)
+        if self._baseline is None or self._baseline.shape != cur.shape:
+            self.calibrate_baseline(cur)
+        assert self._baseline is not None
+        diff_map = np.mean(np.abs(cur - self._baseline), axis=2)
+        mask = diff_map >= self.pixel_threshold
+        area_ratio = float(np.mean(mask))
+        contact_intensity = float(np.mean(diff_map) / 255.0)
+        peak_intensity = float(np.max(diff_map) / 255.0)
+        contact_detected = bool(area_ratio >= self.area_threshold)
+        centroid_uv: list[float] | None = None
+        if contact_detected:
+            h, w = diff_map.shape
+            weights = np.where(mask, diff_map, 0.0)
+            total_w = float(np.sum(weights))
+            if total_w > 1e-6:
+                ys, xs = np.indices((h, w), dtype=np.float64)
+                u = float(np.sum(weights * xs) / (total_w * max(1, w - 1)))
+                v = float(np.sum(weights * ys) / (total_w * max(1, h - 1)))
+                centroid_uv = [round(u, 4), round(v, 4)]
+        slip_delta = 0.0
+        if self._prev is not None and self._prev.shape == cur.shape:
+            slip_delta = float(np.mean(np.abs(cur - self._prev)) / 255.0)
+        self._prev = cur.copy()
+        summary = {
+            "camera": self.camera_name,
+            "contact_detected": contact_detected,
+            "contact_area_ratio": round(area_ratio, 4),
+            "contact_intensity": round(contact_intensity, 4),
+            "peak_intensity": round(peak_intensity, 4),
+            "contact_centroid_uv": centroid_uv,
+            "slip_delta": round(slip_delta, 4),
+        }
+        self._latest = summary
+        return dict(summary)
+
+
 class DobotXTrainerDirectAdapter:
     """EpisodeInfo (protocol 4) Direct control adapter over bottom-layer X-Trainer devices."""
 
@@ -239,8 +309,16 @@ class DobotXTrainerDirectAdapter:
         self._arms_by_name = {"left": left_arm, "right": right_arm}
         self._grippers_by_name = {"left": left_gripper, "right": right_gripper}
         self.cameras = dict(cameras)
-        if set(self.cameras) != set(CAMERA_NAMES):
-            raise ValueError(f"Expected cameras {list(CAMERA_NAMES)}, got {sorted(self.cameras)}")
+        unknown_cameras = sorted(set(self.cameras) - set(CAMERA_NAMES) - set(TACTILE_CAMERA_NAMES))
+        missing_base = sorted(set(CAMERA_NAMES) - set(self.cameras))
+        if missing_base or unknown_cameras:
+            raise ValueError(
+                f"Expected base cameras {list(CAMERA_NAMES)} plus optional {list(TACTILE_CAMERA_NAMES)}, "
+                f"got {sorted(self.cameras)}"
+            )
+        self._camera_names: tuple[str, ...] = tuple(
+            name for name in (*CAMERA_NAMES, *TACTILE_CAMERA_NAMES) if name in self.cameras
+        )
 
         self.episode_id = episode_id
         self.robot_id = robot_id
@@ -256,14 +334,19 @@ class DobotXTrainerDirectAdapter:
         self.pace = bool(pace)
         self.motion_execution: Literal["stepwise", "wholepath"] = motion_execution
 
-        # Advertise depth only on cameras that actually expose read_rgbd_calibrated().
+        # Advertise depth only on non-tactile cameras that expose read_rgbd_calibrated().
         self._camera_has_depth: dict[str, bool] = {
-            name: bool(depth_enabled and callable(getattr(self.cameras[name], "read_rgbd_calibrated", None)))
-            for name in CAMERA_NAMES
+            name: bool(
+                name not in TACTILE_CAMERA_NAMES
+                and depth_enabled
+                and callable(getattr(self.cameras[name], "read_rgbd_calibrated", None))
+            )
+            for name in self._camera_names
         }
         self._camera_has_calibration: dict[str, bool] = {
             name: bool(
-                self.calibration_enabled
+                name not in TACTILE_CAMERA_NAMES
+                and self.calibration_enabled
                 and (
                     name in self.calibration.cameras
                     or (
@@ -272,11 +355,23 @@ class DobotXTrainerDirectAdapter:
                     )
                 )
             )
-            for name in CAMERA_NAMES
+            for name in self._camera_names
+        }
+        self._tactile_camera_for_arm: dict[str, str] = {
+            _TACTILE_CAMERA_ARM[name]: name
+            for name in self._camera_names
+            if name in _TACTILE_CAMERA_ARM
+        }
+        self._tactile_trackers: dict[str, _TactileContactTracker] = {
+            arm: _TactileContactTracker(cam_name)
+            for arm, cam_name in self._tactile_camera_for_arm.items()
         }
 
         self._lock = threading.RLock()
-        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="xtrainer-direct")
+        self._pool = ThreadPoolExecutor(
+            max_workers=max(4, len(self._camera_names) + 1),
+            thread_name_prefix="xtrainer-direct",
+        )
         self._enabled_arms: list[Any] = []
         self._arms_ever_enabled = False
         self._arms_disabled_cleanly = False
@@ -301,6 +396,11 @@ class DobotXTrainerDirectAdapter:
             if self.execute:
                 self._enable_arms()
             self._refresh_measured_state()
+            for arm, cam_name in self._tactile_camera_for_arm.items():
+                baseline_rgb = np.asarray(self.cameras[cam_name].read_rgb(), dtype=np.uint8)
+                tracker = self._tactile_trackers[arm]
+                tracker.calibrate_baseline(baseline_rgb)
+                tracker.update(baseline_rgb)
             for arm in ARMS:
                 self._commanded_grippers[arm] = float(self._measured_grippers[arm])
                 self._last_written_grippers[arm] = float(self._measured_grippers[arm])
@@ -399,12 +499,18 @@ class DobotXTrainerDirectAdapter:
         self._mujoco.mj_kinematics(self._kin_model, self._kin_data)
 
     def _refresh_measured_state(self) -> None:
-        futs = {
+        futs: dict[str, Any] = {
             "left_arm": self._pool.submit(self.left_arm.read_joints),
             "right_arm": self._pool.submit(self.right_arm.read_joints),
             "left_gripper": self._pool.submit(self.left_gripper.read),
             "right_gripper": self._pool.submit(self.right_gripper.read),
         }
+        tactile_futs: dict[str, Any] = {}
+        for arm, cam_name in self._tactile_camera_for_arm.items():
+            if self._tactile_trackers[arm].has_baseline:
+                fut = self._pool.submit(self.cameras[cam_name].read_rgb)
+                futs[f"tactile_{arm}"] = fut
+                tactile_futs[arm] = fut
         wait(list(futs.values()))
         for arm in ARMS:
             q = np.asarray(futs[f"{arm}_arm"].result(), dtype=np.float64)
@@ -415,6 +521,9 @@ class DobotXTrainerDirectAdapter:
                 raise RuntimeError(f"Invalid measured gripper reading for {arm}: {g!r}")
             self._measured_joints[arm] = q
             self._measured_grippers[arm] = float(np.clip(g, 0.0, 1.0))
+        for arm, fut in tactile_futs.items():
+            rgb = np.asarray(fut.result(), dtype=np.uint8)
+            self._tactile_trackers[arm].update(rgb)
         self._sync_kin_data(
             self._measured_joints["left"],
             self._measured_joints["right"],
@@ -475,11 +584,11 @@ class DobotXTrainerDirectAdapter:
             cameras=[
                 CameraDescription(
                     name=name,
-                    role="scene" if name == "top" else "wrist",
+                    role="scene" if name == "top" else ("tactile" if name in TACTILE_CAMERA_NAMES else "wrist"),
                     has_depth=self._camera_has_depth[name],
                     has_calibration=self._camera_has_calibration[name],
                 )
-                for name in CAMERA_NAMES
+                for name in self._camera_names
             ],
             control_frequency_hz=self.control_frequency_hz,
             max_episode_steps=self.max_episode_steps if self._has_step_limit else _UNLIMITED_PROTOCOL_STEPS,
@@ -526,16 +635,20 @@ class DobotXTrainerDirectAdapter:
             cmd_norm = float(self._commanded_grippers[arm])
             opening_m = g_cal.command_offset_m + grip_norm * g_cal.command_scale_m
             target_m = g_cal.command_offset_m + cmd_norm * g_cal.command_scale_m
+            arm_meta: dict[str, Any] = {
+                "gripper_opening_m": float(opening_m),
+                "gripper_target_opening_m": float(target_m),
+                "gripper_opening_measured": True,
+            }
+            tracker = self._tactile_trackers.get(arm)
+            if tracker is not None and tracker.latest is not None:
+                arm_meta["tactile"] = tracker.latest
             arms[arm] = ArmState(
                 control_pose=Pose(position=fk["position"], quaternion=fk["quaternion_wxyz"]),
                 joints=q.tolist(),
                 gripper=grip_norm,
                 gripper_command=cmd_norm,
-                metadata={
-                    "gripper_opening_m": float(opening_m),
-                    "gripper_target_opening_m": float(target_m),
-                    "gripper_opening_measured": True,
-                },
+                metadata=arm_meta,
             )
         return EnvironmentState(
             arms=arms,
@@ -1403,9 +1516,9 @@ class DobotXTrainerDirectAdapter:
     def capture(self, cameras: list[str] | None = None, *, high_resolution: bool = False) -> CapturedObservation:
         del high_resolution
         with self._lock:
-            names = list(CAMERA_NAMES) if cameras is None else list(cameras)
-            if not names or len(names) != len(set(names)) or not set(names) <= set(CAMERA_NAMES):
-                raise RequestRejected(f"Select distinct cameras from {list(CAMERA_NAMES)}")
+            names = list(self._camera_names) if cameras is None else list(cameras)
+            if not names or len(names) != len(set(names)) or not set(names) <= set(self._camera_names):
+                raise RequestRejected(f"Select distinct cameras from {list(self._camera_names)}")
 
             state = self.read_state()
             frames: dict[str, CameraFrame] = {}
@@ -1419,9 +1532,17 @@ class DobotXTrainerDirectAdapter:
             futs = {name: self._pool.submit(_read_cam, name) for name in names}
             wait(list(futs.values()))
 
+            tactile_updated = False
             for name in names:
                 raw = futs[name].result()
                 rgb = np.asarray(raw["rgb"], dtype=np.uint8)
+                if name in _TACTILE_CAMERA_ARM:
+                    tracker = self._tactile_trackers.get(_TACTILE_CAMERA_ARM[name])
+                    if tracker is not None:
+                        if not tracker.has_baseline:
+                            tracker.calibrate_baseline(rgb)
+                        tracker.update(rgb)
+                        tactile_updated = True
                 depth_m = raw.get("depth_m") if self._camera_has_depth[name] else None
                 if depth_m is not None:
                     depth_m = np.asarray(depth_m, dtype=np.float32)
@@ -1448,6 +1569,9 @@ class DobotXTrainerDirectAdapter:
                     T_world_from_optical=t_world,
                     calibration=cal_meta,
                 )
+
+            if tactile_updated:
+                state = self._state_from_cache()
 
             now = max(time.time(), self._last_capture_at + 1e-6)
             self._last_capture_at = now

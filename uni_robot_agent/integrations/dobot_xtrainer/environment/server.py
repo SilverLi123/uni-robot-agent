@@ -24,6 +24,8 @@ from .calibration import (
 from .direct_adapter import DobotXTrainerDirectAdapter, XTrainerDirectSafetyConfig
 from .hardware import (
     DEFAULT_CONTROL_HZ,
+    DEFAULT_GELSIGHT_GRIPPER_MIN_POS,
+    DEFAULT_GELSIGHT_GRIPPER_TORQUE_LIMIT,
     LEFT_WRIST_CAMERA_SERIAL,
     RIGHT_WRIST_CAMERA_SERIAL,
     TOP_CAMERA_SERIAL,
@@ -34,6 +36,9 @@ from .hardware import (
     FakeFeetechGripper,
     FeetechGripper,
     FeetechGripperConfig,
+    GelSightCameraConfig,
+    GelSightMiniCamera,
+    SyntheticGelSightCamera,
     SyntheticXTrainerCamera,
     build_realsense_cameras,
 )
@@ -43,7 +48,7 @@ _DIRECT_FAKE_LEFT_HOME = [-1.21559, 0.19024, -1.55216, -0.20887, 1.57088, 1.9259
 _DIRECT_FAKE_RIGHT_HOME = [1.21559, -0.19024, 1.55216, 0.20887, -1.57088, -1.92593]
 
 
-def build_fake_devices(*, direct_home: bool = False):
+def build_fake_devices(*, direct_home: bool = False, gelsight_left: bool = False, gelsight_right: bool = False):
     """Build in-memory arms, grippers, and synthetic cameras for offline/dry-run validation."""
     holder: dict[str, Any] = {}
     left_arm = FakeDobotArm(_DIRECT_FAKE_LEFT_HOME if direct_home else None)
@@ -63,15 +68,21 @@ def build_fake_devices(*, direct_home: bool = False):
             "right_gripper": right_gripper.read(),
         }
 
+    cameras: dict[str, Any] = {
+        name: SyntheticXTrainerCamera(name, _state_fn)
+        for name in ("top", "left_wrist", "right_wrist")
+    }
+    if gelsight_left:
+        cameras["left_tactile"] = SyntheticGelSightCamera("left_tactile", _state_fn, arm="left")
+    if gelsight_right:
+        cameras["right_tactile"] = SyntheticGelSightCamera("right_tactile", _state_fn, arm="right")
+
     return {
         "left_arm": left_arm,
         "right_arm": right_arm,
         "left_gripper": left_gripper,
         "right_gripper": right_gripper,
-        "cameras": {
-            name: SyntheticXTrainerCamera(name, _state_fn)
-            for name in ("top", "left_wrist", "right_wrist")
-        },
+        "cameras": cameras,
         "_holder": holder,
     }
 
@@ -359,6 +370,14 @@ def main() -> None:
     parser.add_argument("--camera-top-serial", default=TOP_CAMERA_SERIAL)
     parser.add_argument("--camera-left-wrist-serial", default=LEFT_WRIST_CAMERA_SERIAL)
     parser.add_argument("--camera-right-wrist-serial", default=RIGHT_WRIST_CAMERA_SERIAL)
+    parser.add_argument("--gelsight-left", default=None, help="Enable left tactile GelSight Mini camera ('auto', serial, or /dev/videoN)")
+    parser.add_argument("--gelsight-right", default=None, help="Enable right tactile GelSight Mini camera ('auto', serial, or /dev/videoN)")
+    parser.add_argument("--left-gripper-min-pos", type=int, default=None)
+    parser.add_argument("--left-gripper-max-pos", type=int, default=3052)
+    parser.add_argument("--left-gripper-torque-limit", type=int, default=None)
+    parser.add_argument("--right-gripper-min-pos", type=int, default=None)
+    parser.add_argument("--right-gripper-max-pos", type=int, default=3052)
+    parser.add_argument("--right-gripper-torque-limit", type=int, default=None)
     parser.add_argument("--control-hz", type=float, default=DEFAULT_CONTROL_HZ)
     parser.add_argument("--max-joint-delta", type=float, default=0.15)
     parser.add_argument("--max-step-pos-m", type=float, default=0.05)
@@ -413,9 +432,15 @@ def main() -> None:
 
     if args.fake_hardware and args.mujoco:
         parser.error("Choose at most one of --fake-hardware and --mujoco")
+    if (args.gelsight_left or args.gelsight_right) and args.mode != "direct":
+        parser.error("--gelsight-left/--gelsight-right are only supported with --mode direct")
 
     if args.fake_hardware:
-        devices = build_fake_devices(direct_home=(args.mode == "direct"))
+        devices = build_fake_devices(
+            direct_home=(args.mode == "direct"),
+            gelsight_left=bool(args.gelsight_left),
+            gelsight_right=bool(args.gelsight_right),
+        )
         physical = False
         pace = False
     elif args.mujoco:
@@ -430,16 +455,63 @@ def main() -> None:
         physical = False
         pace = False
     else:
-        devices = {
-            "left_arm": DobotTcpArm(DobotArmConfig(ip=args.left_robot_ip, control_hz=args.control_hz)),
-            "right_arm": DobotTcpArm(DobotArmConfig(ip=args.right_robot_ip, control_hz=args.control_hz)),
-            "left_gripper": FeetechGripper(FeetechGripperConfig(port=args.left_gripper_port, motor_id=args.left_gripper_id)),
-            "right_gripper": FeetechGripper(FeetechGripperConfig(port=args.right_gripper_port, motor_id=args.right_gripper_id)),
-            "cameras": build_realsense_cameras(
+        left_min_pos = (
+            int(args.left_gripper_min_pos)
+            if args.left_gripper_min_pos is not None
+            else (DEFAULT_GELSIGHT_GRIPPER_MIN_POS if args.gelsight_left else 2048)
+        )
+        left_torque = (
+            int(args.left_gripper_torque_limit)
+            if args.left_gripper_torque_limit is not None
+            else (DEFAULT_GELSIGHT_GRIPPER_TORQUE_LIMIT if args.gelsight_left else None)
+        )
+        right_min_pos = (
+            int(args.right_gripper_min_pos)
+            if args.right_gripper_min_pos is not None
+            else (DEFAULT_GELSIGHT_GRIPPER_MIN_POS if args.gelsight_right else 2048)
+        )
+        right_torque = (
+            int(args.right_gripper_torque_limit)
+            if args.right_gripper_torque_limit is not None
+            else (DEFAULT_GELSIGHT_GRIPPER_TORQUE_LIMIT if args.gelsight_right else None)
+        )
+        cameras: dict[str, Any] = dict(
+            build_realsense_cameras(
                 top_serial=args.camera_top_serial,
                 left_wrist_serial=args.camera_left_wrist_serial,
                 right_wrist_serial=args.camera_right_wrist_serial,
+            )
+        )
+        if args.gelsight_left:
+            cameras["left_tactile"] = GelSightMiniCamera(
+                GelSightCameraConfig(name="left_tactile", device=args.gelsight_left)
+            )
+        if args.gelsight_right:
+            cameras["right_tactile"] = GelSightMiniCamera(
+                GelSightCameraConfig(name="right_tactile", device=args.gelsight_right)
+            )
+        devices = {
+            "left_arm": DobotTcpArm(DobotArmConfig(ip=args.left_robot_ip, control_hz=args.control_hz)),
+            "right_arm": DobotTcpArm(DobotArmConfig(ip=args.right_robot_ip, control_hz=args.control_hz)),
+            "left_gripper": FeetechGripper(
+                FeetechGripperConfig(
+                    port=args.left_gripper_port,
+                    motor_id=args.left_gripper_id,
+                    min_position=left_min_pos,
+                    max_position=int(args.left_gripper_max_pos),
+                    torque_limit=left_torque,
+                )
             ),
+            "right_gripper": FeetechGripper(
+                FeetechGripperConfig(
+                    port=args.right_gripper_port,
+                    motor_id=args.right_gripper_id,
+                    min_position=right_min_pos,
+                    max_position=int(args.right_gripper_max_pos),
+                    torque_limit=right_torque,
+                )
+            ),
+            "cameras": cameras,
         }
         physical = True
         pace = True
